@@ -57,6 +57,13 @@ class PhoneTwitchPlayerController(
     private var originalChatLayoutParams: ViewGroup.LayoutParams? = null
     private var dockedChatView: View? = null
 
+    companion object {
+        @Volatile
+        private var activeChatDockHostRef: java.lang.ref.WeakReference<FrameLayout>? = null
+
+        fun activeChatDockHost(): FrameLayout? = activeChatDockHostRef?.get()
+    }
+
     private fun isPhoneMode(): Boolean = !isLayout(TV or EMULATOR)
 
     fun isPortraitDocked(): Boolean = initialized && currentlyPortraitDocked
@@ -357,11 +364,15 @@ class PhoneTwitchPlayerController(
         set.applyTo(playerBackground)
 
         if (usePortraitSplit) {
+            activeChatDockHostRef = java.lang.ref.WeakReference(chatDockHost)
             dock.bringToFront()
             ensureChatDocked(null)
             ensureChatVisibleInPortrait()
             applyPortraitControls(isPortrait = true)
         } else {
+            if (activeChatDockHostRef?.get() === chatDockHost) {
+                activeChatDockHostRef = null
+            }
             restoreChatOverlay()
             applyPortraitControls(isPortrait = false)
         }
@@ -419,30 +430,31 @@ class PhoneTwitchPlayerController(
     fun applyPortraitControls(isPortrait: Boolean) {
         val centerMenu = playerView.findViewById<View>(R.id.player_center_menu)
         centerMenu?.apply {
-            scaleX = if (isPortrait) 0.72f else 1f
-            scaleY = if (isPortrait) 0.72f else 1f
+            scaleX = if (isPortrait) 0.68f else 1f
+            scaleY = if (isPortrait) 0.68f else 1f
         }
 
         val titleView = playerView.findViewById<TextView>(R.id.player_video_title)
         titleView?.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPortrait) 13f else 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPortrait) 12f else 16f)
             maxLines = if (isPortrait) 1 else 2
         }
 
         val rezView = playerView.findViewById<View>(R.id.player_video_title_rez)
-        if (isPortrait) {
-            rezView?.isGone = true
-        } else {
-            rezView?.isVisible = true
-        }
-
-        // Hide redundant TV-only controls inside the video in portrait (chat is docked below,
-        // and the streamer name is right in the portrait action bar).
+        val lockButton = playerView.findViewById<View>(R.id.player_lock)
+        val lockHolder = playerView.findViewById<View>(R.id.player_lock_holder)
         val chatButton = playerView.findViewById<View>(R.id.twitch_player_chat_button)
         val streamerChip = playerView.findViewById<View>(R.id.twitch_player_streamer_chip)
         if (isPortrait) {
+            rezView?.isGone = true
+            lockButton?.isGone = true
+            lockHolder?.isGone = true
             chatButton?.isGone = true
             streamerChip?.isGone = true
+        } else {
+            rezView?.isVisible = true
+            lockButton?.isVisible = true
+            lockHolder?.isVisible = true
         }
     }
 
@@ -461,6 +473,9 @@ class PhoneTwitchPlayerController(
     fun release() {
         if (!initialized) return
         currentlyPortraitDocked = false
+        if (activeChatDockHostRef?.get() === chatDockHost) {
+            activeChatDockHostRef = null
+        }
         TwitchAudioOnlyService.onTogglePlayPause = null
         TwitchAudioOnlyService.onStopAudioOnly = null
         if (player.isAudioOnlyMode()) {

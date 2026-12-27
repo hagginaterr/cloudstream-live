@@ -132,10 +132,14 @@ internal class TwitchLiveChatUiController(
         val button = chatButton() ?: return
         val target = currentTarget()
         val available = target != null
+        val portraitDocked = PhoneTwitchPlayerController.activeChatDockHost() != null
 
-        button.isVisible = controlsVisible && available
-        button.isEnabled = available
-        button.isFocusable = available
+        button.isVisible = controlsVisible && available && !portraitDocked
+        button.isEnabled = available && !portraitDocked
+        button.isFocusable = available && !portraitDocked
+        if (portraitDocked && available) {
+            showOverlay(target)
+        }
         button.setOnClickListener {
             val freshTarget = currentTarget() ?: return@setOnClickListener
             if (overlayView()?.isVisible == true) {
@@ -385,24 +389,51 @@ internal class TwitchLiveChatUiController(
     private fun chatButton(): View? = root.findViewById(R.id.twitch_player_chat_button)
 
     private fun overlayView(): LinearLayout? {
+        val dockHost = PhoneTwitchPlayerController.activeChatDockHost()
+        if (dockHost != null) {
+            val dockedTagged = dockHost.findViewWithTag<View>(OVERLAY_TAG)
+            if (dockedTagged != null) return dockedTagged as? LinearLayout
+            val dockedById = dockHost.findViewById<View>(R.id.twitch_player_chat_overlay)
+            if (dockedById != null) return dockedById as? LinearLayout
+        }
         val tagged = (root as? ViewGroup)?.findViewWithTag<View>(OVERLAY_TAG)
         if (tagged != null) return tagged as? LinearLayout
         return root.findViewById(R.id.twitch_player_chat_overlay) as? LinearLayout
     }
 
     private fun ensureOverlay(): LinearLayout? {
+        val dockHost = PhoneTwitchPlayerController.activeChatDockHost()
         overlayView()?.let { overlay ->
+            if (dockHost != null && overlay.parent !== dockHost) {
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+                dockHost.removeAllViews()
+                dockHost.addView(
+                    overlay,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
             styleOverlay(overlay)
             applyOverlayPosition(overlay)
             return overlay
         }
-        val parent = root as? ViewGroup ?: return null
+        val parent = dockHost ?: (root as? ViewGroup) ?: return null
         val overlay = LinearLayout(root.context).apply {
             tag = OVERLAY_TAG
             visibility = View.GONE
         }
         styleOverlay(overlay)
-        parent.addView(overlay, initialOverlayLayoutParams(parent))
+        val params = if (dockHost != null) {
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        } else {
+            initialOverlayLayoutParams(parent)
+        }
+        parent.addView(overlay, params)
         applyOverlayPosition(overlay)
         return overlay
     }
@@ -410,7 +441,13 @@ internal class TwitchLiveChatUiController(
     private fun styleOverlay(overlay: LinearLayout) {
         overlay.orientation = LinearLayout.VERTICAL
         overlay.gravity = Gravity.START
-        overlay.setBackgroundColor(Color.argb(settings.backgroundAlpha, 0, 0, 0))
+        val isDocked = PhoneTwitchPlayerController.activeChatDockHost() != null &&
+            overlay.parent === PhoneTwitchPlayerController.activeChatDockHost()
+        if (isDocked) {
+            overlay.setBackgroundColor(Color.parseColor("#FF0E0E10"))
+        } else {
+            overlay.setBackgroundColor(Color.argb(settings.backgroundAlpha, 0, 0, 0))
+        }
         overlay.setPadding(dp(12), dp(8), dp(12), dp(8))
         overlay.clipToPadding = true
         overlay.clipChildren = true
@@ -433,9 +470,10 @@ internal class TwitchLiveChatUiController(
     }
 
     private fun removeOverlay() {
-        val parent = root as? ViewGroup ?: return
         resetMessageViewport()
-        overlayView()?.let { parent.removeView(it) }
+        overlayView()?.let { overlay ->
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }
     }
 
     private fun renderRespectingSlowMode(force: Boolean) {
@@ -832,6 +870,16 @@ internal class TwitchLiveChatUiController(
     }
 
     private fun applyOverlayPosition(overlay: LinearLayout) {
+        val dockHost = PhoneTwitchPlayerController.activeChatDockHost()
+        if (dockHost != null && overlay.parent === dockHost) {
+            overlay.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            overlay.translationX = 0f
+            overlay.translationY = 0f
+            return
+        }
         val corner = cornerIndex()
         val alignTop = corner == 1 || corner == 2
         val alignStart = corner == 2 || corner == 3

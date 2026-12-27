@@ -1526,7 +1526,9 @@ private fun renderTwitchPlayerChatMessages(
         error: String?,
     ) {
         val root = playerBinding?.root ?: return
-        val overlay = root.findViewById<View>(R.id.twitch_player_chat_overlay) ?: return
+        val overlay = root.findViewById<View>(R.id.twitch_player_chat_overlay)
+            ?: binding?.playerBackground?.findViewById<View>(R.id.twitch_player_chat_overlay)
+            ?: return
         val container = ensureTwitchPlayerChatMessageContainer(overlay) ?: return
 
         configureTwitchPlayerChatHeader(target)
