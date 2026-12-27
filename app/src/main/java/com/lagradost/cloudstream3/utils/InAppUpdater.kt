@@ -185,6 +185,9 @@ object InAppUpdater {
     private val updateLock = Mutex()
 
     private suspend fun Activity.downloadUpdate(url: String): Boolean {
+        var progressDialog: AlertDialog? = null
+        var cancelled = false
+        var downloadedFile: File? = null
         try {
             Log.d(LOG_TAG, "Downloading update: $url")
             val appUpdateName = "Twizzle"
@@ -195,17 +198,120 @@ object InAppUpdater {
                 it.name.startsWith(appUpdateName) && it.extension == appUpdateSuffix
             }?.forEach { deleteFileOnExit(it) }
 
-            val downloadedFile = File.createTempFile(appUpdateName, ".$appUpdateSuffix")
-            val sink: BufferedSink = downloadedFile.sink().buffer()
+            val targetFile = File.createTempFile(appUpdateName, ".$appUpdateSuffix", this.cacheDir)
+            downloadedFile = targetFile
+
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            var progressBar: android.widget.ProgressBar? = null
+            var statusText: android.widget.TextView? = null
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val container = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding(pad, pad / 2, pad, pad / 2)
+                }
+                val bar = android.widget.ProgressBar(
+                    this,
+                    null,
+                    android.R.attr.progressBarStyleHorizontal,
+                ).apply {
+                    isIndeterminate = true
+                    max = 100
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                val tv = android.widget.TextView(this).apply {
+                    text = "Connecting…"
+                    setPadding(0, (10 * resources.displayMetrics.density).toInt(), 0, 0)
+                }
+                container.addView(bar)
+                container.addView(tv)
+                progressBar = bar
+                statusText = tv
+                progressDialog = AlertDialog.Builder(this, R.style.AlertDialogCustom)
+                    .setTitle("Downloading Twizzle Update")
+                    .setView(container)
+                    .setCancelable(false)
+                    .setNegativeButton(R.string.cancel) { _, _ ->
+                        cancelled = true
+                    }
+                    .show()
+            }
 
             updateLock.withLock {
-                sink.writeAll(app.get(url).body.source())
-                sink.close()
-                openApk(this, Uri.fromFile(downloadedFile))
+                val response = app.get(url)
+                val body = response.body
+                val totalBytes = body.contentLength()
+                var readTotal = 0L
+                var lastUiUpdateMs = 0L
+                val buffer = ByteArray(32 * 1024)
+
+                body.byteStream().use { input ->
+                    targetFile.outputStream().use { output ->
+                        while (true) {
+                            if (cancelled) {
+                                deleteFileOnExit(targetFile)
+                                runOnUiThread {
+                                    runCatching { progressDialog?.dismiss() }
+                                }
+                                return true
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            readTotal += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdateMs >= 120L || (totalBytes > 0L && readTotal >= totalBytes)) {
+                                lastUiUpdateMs = now
+                                val downloadedMb = readTotal / (1024f * 1024f)
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed) return@runOnUiThread
+                                    if (totalBytes > 0L) {
+                                        val percent = ((readTotal * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                        val totalMb = totalBytes / (1024f * 1024f)
+                                        progressBar?.isIndeterminate = false
+                                        progressBar?.progress = percent
+                                        statusText?.text = String.format(
+                                            java.util.Locale.US,
+                                            "%.1f / %.1f MB (%d%%)",
+                                            downloadedMb,
+                                            totalMb,
+                                            percent,
+                                        )
+                                    } else {
+                                        progressBar?.isIndeterminate = true
+                                        statusText?.text = String.format(
+                                            java.util.Locale.US,
+                                            "%.1f MB downloaded",
+                                            downloadedMb,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                runOnUiThread {
+                    runCatching { progressDialog?.dismiss() }
+                }
+
+                if (!cancelled) {
+                    openApk(this, Uri.fromFile(targetFile))
+                }
             }
 
             return true
         } catch (e: Exception) {
+            downloadedFile?.let { deleteFileOnExit(it) }
+            runOnUiThread {
+                runCatching { progressDialog?.dismiss() }
+            }
+            if (cancelled) return true
             logError(e)
             return false
         }
