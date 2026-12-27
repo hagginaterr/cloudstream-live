@@ -123,12 +123,8 @@ import kotlinx.coroutines.delay
 import okhttp3.Interceptor
 import org.chromium.net.CronetEngine
 import java.io.File
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSession
 import kotlin.uuid.toJavaUuid
 
 const val TAG = "CS3ExoPlayer"
@@ -204,7 +200,6 @@ class CS3IPlayer : IPlayer {
             it.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) && it.isCurrentMediaItemSeekable
         } ?: false
 
-    private var ignoreSSL: Boolean = true
     private var playBackSpeed: Float = 1.0f
 
     private var lastMuteVolume: Float = 1.0f
@@ -253,6 +248,9 @@ class CS3IPlayer : IPlayer {
     }
     private var currentDownloadedFile: ExtractorUri? = null
     private var hasUsedFirstRender = false
+
+    /** Loads the previews of the current link, once it plays */
+    private var pendingPreview: (() -> Unit)? = null
 
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
@@ -385,11 +383,17 @@ class CS3IPlayer : IPlayer {
         // release the current exoplayer and cache
         releasePlayer()
 
+        pendingPreview = null
         if (link != null) {
             // only video support atm
             (imageGenerator as? PreviewGenerator)?.let { gen ->
                 if (preview) {
-                    gen.load(link, sameEpisode)
+                    // Load the previews once the link plays. On a host that doesn't answer, the
+                    // preview's MediaMetadataRetriever waits in setDataSource, holding a binder
+                    // thread of the media server and one of the app until they run out.
+                    // Another episode's previews go now, this episode's stay until then.
+                    if (!sameEpisode) gen.clear(false)
+                    pendingPreview = { gen.load(link, sameEpisode) }
                 } else {
                     gen.clear(sameEpisode)
                 }
@@ -744,6 +748,7 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun release() {
+        pendingPreview = null
         imageGenerator.release()
         releasePlayer()
     }
@@ -2693,12 +2698,13 @@ companion object {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // If the Network fails then ignore the exception if the duration is set.
+                    // If the Network fails then ignore the exception if the stream has started playing.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
-                    // allow playing the buffer without internet as then the duration is fetched.
+                    // allow playing the buffer without internet. The duration alone does not tell:
+                    // a HLS playlist gives it before any of the video has loaded.
                     when {
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                                && exoPlayer?.duration != TIME_UNSET -> {
+                                && exoPlayer?.duration != TIME_UNSET && hasUsedFirstRender -> {
                             exoPlayer?.prepare()
                         }
 
@@ -2904,6 +2910,8 @@ Player.STATE_ENDED -> {
         }
         Log.i(TAG, "Rendered first frame")
         hasUsedFirstRender = true
+        pendingPreview?.invoke()
+        pendingPreview = null
 
         setPreferredSubtitles(currentSubtitles)
         val format = exoPlayer?.videoFormat
@@ -3159,18 +3167,6 @@ Player.STATE_ENDED -> {
 if (currentIsTwitchStream) {
                 Log.i(TAG, "Twitch low-latency mode enabled for source=${link.source}, name=${link.name}, url=${link.url}")
             }
-
-            if (ignoreSSL) {
-                // Disables ssl check
-                val sslContext: SSLContext = SSLContext.getInstance("TLS")
-                sslContext.init(null, arrayOf(SSLTrustManager()), SecureRandom())
-                sslContext.createSSLEngine()
-                HttpsURLConnection.setDefaultHostnameVerifier { _: String, _: SSLSession ->
-                    true
-                }
-                HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
-            }
-
 
             fun mediaItemForUrl(url: String): MediaItem {
                 return if (currentIsTwitchStream) {
