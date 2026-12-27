@@ -100,4 +100,18 @@
             app:showSeekBarValue="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Twitch Proxy Fallback">
+        <Preference
+            android:icon="@drawable/ic_baseline_extension_24"
+            android:key="twitch_proxy_preset_key"
+            android:summary="Used if pwn.sh is unavailable (before regular Twitch fallback)"
+            android:title="Fallback proxy server" />
+
+        <Preference
+            android:icon="@drawable/ic_baseline_edit_24"
+            android:key="twitch_proxy_custom_url_key"
+            android:summary="Base URL or template using $channel (PurpleTV format)"
+            android:title="Custom proxy URL" />
+    </PreferenceCategory>
+
 </PreferenceScreen>

@@ -326,5 +326,88 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                 return@setOnPreferenceClickListener true
             }
         }
+
+        val proxyPresetPref = findPreference<androidx.preference.Preference>(
+            recloudstream.twitchlivefavorites.TwitchProxySettings.PREF_KEY_PRESET
+        )
+        val proxyCustomPref = findPreference<androidx.preference.Preference>(
+            recloudstream.twitchlivefavorites.TwitchProxySettings.PREF_KEY_CUSTOM_URL
+        )
+
+        fun updateProxySummaries() {
+            val ctx = context ?: return
+            val selectedId = recloudstream.twitchlivefavorites.TwitchProxySettings.getSelectedPresetId(ctx)
+            proxyPresetPref?.summary =
+                recloudstream.twitchlivefavorites.TwitchProxySettings.getPresetLabel(selectedId, ctx)
+            val customUrl = recloudstream.twitchlivefavorites.TwitchProxySettings.getCustomUrl(ctx)
+            proxyCustomPref?.summary = if (customUrl.isNotBlank()) {
+                customUrl
+            } else {
+                "Base URL or template using \$channel (PurpleTV format)"
+            }
+        }
+
+        updateProxySummaries()
+
+        proxyPresetPref?.setOnPreferenceClickListener {
+            val ctx = context ?: return@setOnPreferenceClickListener false
+            val presets = recloudstream.twitchlivefavorites.TwitchProxySettings.presets
+            val currentId = recloudstream.twitchlivefavorites.TwitchProxySettings.getSelectedPresetId(ctx)
+            val selectedIndex = presets.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+            activity?.showBottomDialog(
+                presets.map { it.label },
+                selectedIndex,
+                "Twitch Fallback Proxy",
+                true,
+                {},
+            ) { index ->
+                val chosen = presets.getOrNull(index) ?: return@showBottomDialog
+                recloudstream.twitchlivefavorites.TwitchProxySettings.setSelectedPresetId(chosen.id, ctx)
+                updateProxySummaries()
+            }
+            true
+        }
+
+        proxyCustomPref?.setOnPreferenceClickListener {
+            val act = activity ?: return@setOnPreferenceClickListener false
+            val currentUrl = recloudstream.twitchlivefavorites.TwitchProxySettings.getCustomUrl(act)
+            val input = android.widget.EditText(act).apply {
+                setText(currentUrl)
+                setSelection(text.length)
+                hint = "https://eu.luminous.dev"
+                setSingleLine(true)
+            }
+            val pad = (20 * act.resources.displayMetrics.density).toInt()
+            val container = android.widget.FrameLayout(act).apply {
+                setPadding(pad, pad / 2, pad, 0)
+                addView(input)
+            }
+            androidx.appcompat.app.AlertDialog.Builder(act)
+                .setTitle("Custom Proxy URL")
+                .setMessage("Enter a base URL (e.g. https://eu.luminous.dev) or a PurpleTV template with \$channel.")
+                .setView(container)
+                .setPositiveButton("Save") { _, _ ->
+                    recloudstream.twitchlivefavorites.TwitchProxySettings.setCustomUrl(
+                        input.text?.toString().orEmpty(),
+                        act,
+                    )
+                    updateProxySummaries()
+                }
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Clear") { _, _ ->
+                    recloudstream.twitchlivefavorites.TwitchProxySettings.setCustomUrl("", act)
+                    if (recloudstream.twitchlivefavorites.TwitchProxySettings.getSelectedPresetId(act) ==
+                        recloudstream.twitchlivefavorites.TwitchProxySettings.PRESET_CUSTOM
+                    ) {
+                        recloudstream.twitchlivefavorites.TwitchProxySettings.setSelectedPresetId(
+                            recloudstream.twitchlivefavorites.TwitchProxySettings.DEFAULT_PRESET,
+                            act,
+                        )
+                    }
+                    updateProxySummaries()
+                }
+                .show()
+            true
+        }
     }
 }

@@ -1809,6 +1809,33 @@ private fun normalizeChannel(value: String): String {
         return links to avUrls
     }
 
+    private suspend fun fetchProxiedTwitchLiveLinks(channelLogin: String): List<ExtractorLink> {
+        val proxyUrl = TwitchProxySettings.buildProxyPlaylistUrl(channelLogin) ?: return emptyList()
+        val body = fetchTwitchPlaylistText(proxyUrl)
+            ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
+            ?: return emptyList()
+
+        val parsed = parseTwitchVodMasterPlaylist(
+            masterUrl = proxyUrl,
+            body = body,
+            linkNamePrefix = name,
+        )
+        return parsed.ifEmpty {
+            listOf(
+                newExtractorLink(
+                    name,
+                    "$name Auto",
+                    proxyUrl,
+                ) {
+                    this.type = ExtractorLinkType.M3U8
+                    this.quality = getQualityFromName("auto")
+                    this.referer = "https://www.twitch.tv/"
+                    this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                },
+            )
+        }
+    }
+
     private fun twitchVodMasterPlaylistQuery(token: TwitchPlaybackAccessToken): String {
         return listOf(
             "allow_source=true",
@@ -3094,7 +3121,20 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             )
         }
 
-        // Fallback to direct Twitch GQL + Usher when pwn.sh is unavailable or empty.
+        // Secondary fallback: configured PurpleTV-style proxy (Luminous / Perfprod / Custom).
+        val proxiedLinks = runCatching {
+            fetchProxiedTwitchLiveLinks(channelLogin)
+        }.getOrDefault(emptyList())
+
+        if (proxiedLinks.isNotEmpty()) {
+            return emit(
+                links = proxiedLinks,
+                explicitVodChatId = currentVodChatId,
+                liveDvr = currentVodChatId != null,
+            )
+        }
+
+        // Final fallback to direct Twitch GQL + Usher when both pwn.sh and proxy fail.
         val (directLiveLinks, _) = runCatching {
             fetchDirectTwitchLiveLinks(channelLogin)
         }.getOrElse { emptyList<ExtractorLink>() to emptyMap() }
