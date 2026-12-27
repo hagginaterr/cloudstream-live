@@ -170,6 +170,39 @@ open class ParentItemAdapter(
         super.submitList(list?.sortedBy { it.list.list.isEmpty() }, commitCallback)
     }
 
+    private fun formatHeaderTitle(rawName: String, isPhoneLiveRow: Boolean): CharSequence {
+        if (!isPhoneLiveRow) return rawName
+        val idx = rawName.indexOf(" - Last checked", ignoreCase = true)
+        if (idx < 0) return rawName
+        val title = rawName.substring(0, idx).trim()
+        val subtitle = rawName.substring(idx + 3).trim()
+        return android.text.SpannableStringBuilder().apply {
+            val titleStart = length
+            append(title)
+            setSpan(
+                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                titleStart,
+                length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            append("\n")
+            val subStart = length
+            append(subtitle)
+            setSpan(
+                android.text.style.RelativeSizeSpan(0.70f),
+                subStart,
+                length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.argb(170, 255, 255, 255)),
+                subStart,
+                length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+
 override fun onUpdateContent(
         holder: ViewHolderState<Bundle>,
         item: HomeViewModel.ExpandableHomepageList,
@@ -179,8 +212,9 @@ override fun onUpdateContent(
         if (binding !is HomepageParentBinding) return
         val displayItem = liveNowDisplayItem(item)
         val info = displayItem.list
+        val isPhoneVerticalLiveRow = isLayout(PHONE) && TwitchLiveNowRowController.isLiveNowRowName(info.name)
         configureTwitchTvRow(binding)
-        binding.homeChildMoreInfo.text = info.name
+        binding.homeChildMoreInfo.text = formatHeaderTitle(info.name, isPhoneVerticalLiveRow)
         (binding.homeChildRecyclerview.adapter as? HomeChildItemAdapter)?.apply {
             isHorizontal = info.isHorizontalImages
             hasNext = displayItem.hasNext
@@ -263,7 +297,7 @@ override fun onUpdateContent(
             // TwitchTvFocusReapplyAfterLinearLayout
             configureTwitchTvRow(binding)
 
-            homeChildMoreInfo.text = info.name
+            homeChildMoreInfo.text = formatHeaderTitle(info.name, isPhoneVerticalLiveRow)
 
 
             homeChildRecyclerview.clearOnScrollListeners()

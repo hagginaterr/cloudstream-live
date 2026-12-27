@@ -604,7 +604,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     override fun fixLayout(view: View) {
         fixSystemBarsPadding(
             view,
-            padTop = false,
+            padTop = isLayout(PHONE),
             padBottom = isLandscape(),
             padLeft = isLayout(TV or EMULATOR)
         )
@@ -689,19 +689,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
             if (isLayout(PHONE)) {
                 homeMasterRecycler.clipToPadding = false
-                androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(homeMasterRecycler) { view, insets ->
-                    val topInset = insets.getInsets(
-                        androidx.core.view.WindowInsetsCompat.Type.statusBars()
-                    ).top
-                    view.setPadding(
-                        view.paddingLeft,
-                        topInset + 8,
-                        view.paddingRight,
-                        view.paddingBottom,
-                    )
-                    insets
-                }
-                androidx.core.view.ViewCompat.requestApplyInsets(homeMasterRecycler)
+                homeLoadingShimmer.isVisible = false
+                homeTwizzleLoading.isVisible = true
 
                 var pullStartY = 0f
                 var isPullTracking = false
@@ -739,7 +728,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 }
             }
 
-            homeApiFab.isVisible = isLayout(PHONE)
+            homeApiFab.isGone = true
 
             homePreviewReloadProvider.setOnClickListener {
                 refreshTwitchLiveNowRow()
@@ -755,15 +744,10 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             homeMasterRecycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (isLayout(PHONE)) {
-                        // Fab is only relevant to Phone
                         if (dy > 0) { //check for scroll down
-                            homeApiFab.shrink() // hide
                             homeRandom.shrink()
                         } else if (dy < -5) {
-                            if (isLayout(PHONE)) {
-                                homeApiFab.extend() // show
-                                homeRandom.extend()
-                            }
+                            homeRandom.extend()
                         }
                     } else {
                     // TwitchBottomRowCarouselPatch: bottom carousel leaves hero area free; keep top toolbar fixed.
@@ -821,6 +805,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                         homeLoadingError.isVisible = false
                         homeMasterRecycler.isVisible = true
                         homeLoadingShimmer.stopShimmer()
+                        (homeTwizzleLoadingIcon.tag as? android.animation.AnimatorSet)?.cancel()
+                        homeTwizzleLoadingIcon.tag = null
                         //home_loaded?.isVisible = true
                         if (toggleRandomButton) {
                             val distinct = d.values
@@ -844,6 +830,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
                     is Resource.Failure -> {
                         homeLoadingShimmer.stopShimmer()
+                        (homeTwizzleLoadingIcon.tag as? android.animation.AnimatorSet)?.cancel()
+                        homeTwizzleLoadingIcon.tag = null
                         homeReloadConnectionerror.setOnClickListener(apiChangeClickListener)
                         homeReloadConnectionOpenInBrowser.setOnClickListener { view ->
                             val validAPIs = apis//.filter { api -> api.hasMainPage }
@@ -896,7 +884,36 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     }
 
                     is Resource.Loading -> {
-                        homeLoadingShimmer.startShimmer()
+                        if (isLayout(PHONE)) {
+                            homeLoadingShimmer.stopShimmer()
+                            homeLoadingShimmer.isVisible = false
+                            homeTwizzleLoading.isVisible = true
+                            if ((homeTwizzleLoadingIcon.tag as? android.animation.AnimatorSet)?.isRunning != true) {
+                                val sx = android.animation.ObjectAnimator.ofFloat(homeTwizzleLoadingIcon, View.SCALE_X, 0.90f, 1.08f).apply {
+                                    repeatCount = android.animation.ValueAnimator.INFINITE
+                                    repeatMode = android.animation.ValueAnimator.REVERSE
+                                }
+                                val sy = android.animation.ObjectAnimator.ofFloat(homeTwizzleLoadingIcon, View.SCALE_Y, 0.90f, 1.08f).apply {
+                                    repeatCount = android.animation.ValueAnimator.INFINITE
+                                    repeatMode = android.animation.ValueAnimator.REVERSE
+                                }
+                                val al = android.animation.ObjectAnimator.ofFloat(homeTwizzleLoadingIcon, View.ALPHA, 0.65f, 1.0f).apply {
+                                    repeatCount = android.animation.ValueAnimator.INFINITE
+                                    repeatMode = android.animation.ValueAnimator.REVERSE
+                                }
+                                val pulse = android.animation.AnimatorSet().apply {
+                                    playTogether(sx, sy, al)
+                                    duration = 900L
+                                    interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                                    start()
+                                }
+                                homeTwizzleLoadingIcon.tag = pulse
+                            }
+                        } else {
+                            homeTwizzleLoading.isVisible = false
+                            homeLoadingShimmer.isVisible = true
+                            homeLoadingShimmer.startShimmer()
+                        }
                         homeLoading.isVisible = true
                         homeLoadingError.isVisible = false
                         homeMasterRecycler.isInvisible = true

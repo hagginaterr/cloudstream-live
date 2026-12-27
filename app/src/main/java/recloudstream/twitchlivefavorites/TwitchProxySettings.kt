@@ -172,6 +172,27 @@ object TwitchProxySettings {
         return presets.firstOrNull { it.id == presetId }?.label ?: "Nadeko (default)"
     }
 
+    fun getSelectedShortLabel(context: Context? = CloudStreamApp.context): String {
+        val presetId = getSelectedPresetId(context)
+        return when (presetId) {
+            PRESET_CUSTOM -> "Custom Proxy"
+            else -> presets.firstOrNull { it.id == presetId }
+                ?.label
+                ?.removeSuffix(" (default)")
+                ?: "Proxy"
+        }
+    }
+
+    fun extractTwitchSourceMethod(link: com.lagradost.cloudstream3.utils.ExtractorLink?): String? {
+        val raw = link?.extractorData ?: return null
+        val match = Regex("""(?i)(?:^|[?&\n])cs_twitch_source_method=([^&\n]+)""")
+            .find(raw)
+            ?: return null
+        return runCatching {
+            java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private fun buildUrlFromTemplate(rawTemplate: String, channelLogin: String): String? {
         val cleanLogin = channelLogin.trim().lowercase().filter { it.isLetterOrDigit() || it == '_' }
         if (cleanLogin.isBlank()) return null

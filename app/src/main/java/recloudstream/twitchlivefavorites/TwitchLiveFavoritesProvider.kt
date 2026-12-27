@@ -821,6 +821,7 @@ private fun isTwitchReconnectableLivePlayerData(data: String): Boolean {
         liveDvr: Boolean = false,
         liveRewindSource: Boolean = false,
         liveAvUrls: Map<String, String>? = null,
+        sourceMethod: String? = null,
     ): List<ExtractorLink> {
         val carrierBase = twitchPlayerMetadataCarrierUrl(data) ?: return links
         val isLiveChannelData = isTwitchReconnectableLivePlayerData(data)
@@ -832,6 +833,7 @@ private fun isTwitchReconnectableLivePlayerData(data: String): Boolean {
         } else {
             null
         }
+        val cleanSourceMethod = sourceMethod?.trim()?.takeIf { it.isNotBlank() }
 
         return links.onEach { link ->
             val linkVodChatId = cleanExplicitVodId
@@ -879,6 +881,11 @@ private fun isTwitchReconnectableLivePlayerData(data: String): Boolean {
                     carrierWithMode, "cs_twitch_reconnect", "1",
                 )
             }
+            if (cleanSourceMethod != null) {
+                carrierWithMode = appendTwitchProfileQueryParam(
+                    carrierWithMode, "cs_twitch_source_method", cleanSourceMethod,
+                )
+            }
 
             val existing = link.extractorData
                 ?.lineSequence()
@@ -888,7 +895,8 @@ private fun isTwitchReconnectableLivePlayerData(data: String): Boolean {
                         line.contains("cs_twitch_rewind_source=", ignoreCase = true) ||
                         line.contains("cs_twitch_live_audio_url=", ignoreCase = true) ||
                         line.contains("cs_twitch_live_av_url=", ignoreCase = true) ||
-                        line.contains("cs_twitch_reconnect=", ignoreCase = true)
+                        line.contains("cs_twitch_reconnect=", ignoreCase = true) ||
+                        line.contains("cs_twitch_source_method=", ignoreCase = true)
                 }
                 ?.joinToString("\n")
                 ?.ifBlank { null }
@@ -3015,6 +3023,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             liveDvr: Boolean = false,
             liveRewindSource: Boolean = false,
             liveAvUrls: Map<String, String>? = null,
+            sourceMethod: String? = null,
         ): Boolean {
             val annotated = annotateTwitchPlayerLinks(
                 data = data,
@@ -3023,13 +3032,14 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 liveDvr = liveDvr,
                 liveRewindSource = liveRewindSource,
                 liveAvUrls = liveAvUrls,
+                sourceMethod = sourceMethod,
             )
             annotated.forEach { callback.invoke(it) }
             return annotated.isNotEmpty()
         }
 
         if (isTwitchClipPageUrl(data)) {
-            return emit(fetchTwitchClipLinks(data))
+            return emit(fetchTwitchClipLinks(data), sourceMethod = "Clip")
         }
 
         if (isTwitchClipDirectVideoUrl(data)) {
@@ -3050,12 +3060,17 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                         this.extractorData = "cs_twitch_clip=1"
                     },
                 ),
+                sourceMethod = "Clip",
             )
         }
 
         if (isTwitchVideoUrl(data)) {
             val videoId = extractVideoId(data).filter { it.isDigit() }
-            return emit(fetchTwitchVodLinks(videoId), explicitVodChatId = videoId)
+            return emit(
+                fetchTwitchVodLinks(videoId),
+                explicitVodChatId = videoId,
+                sourceMethod = "VOD",
+            )
         }
 
         // TwitchLiveRewindEventSelectionPatch:
@@ -3096,6 +3111,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 liveDvr = true,
                 liveRewindSource = true,
                 liveAvUrls = liveAvUrls,
+                sourceMethod = "Live DVR (no ads)",
             )
         }
 
@@ -3118,6 +3134,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 links = pwnLinks,
                 explicitVodChatId = currentVodChatId,
                 liveDvr = currentVodChatId != null,
+                sourceMethod = "pwn.sh",
             )
         }
 
@@ -3131,6 +3148,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 links = proxiedLinks,
                 explicitVodChatId = currentVodChatId,
                 liveDvr = currentVodChatId != null,
+                sourceMethod = "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
             )
         }
 
@@ -3143,6 +3161,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             links = directLiveLinks,
             explicitVodChatId = currentVodChatId,
             liveDvr = currentVodChatId != null,
+            sourceMethod = "Direct Twitch",
         )
     }
 }

@@ -538,6 +538,13 @@ class GeneratorPlayer : FullScreenPlayer() {
         context?.let { ctx ->
             val (url, uri) = link
             val subtitles = viewModel.state.subtitles
+            if (!sameEpisode && url != null) {
+                val method = recloudstream.twitchlivefavorites.TwitchProxySettings
+                    .extractTwitchSourceMethod(url)
+                if (!method.isNullOrBlank()) {
+                    showToast("Via $method", Toast.LENGTH_SHORT)
+                }
+            }
             player.loadPlayer(
                 ctx,
                 sameEpisode,
