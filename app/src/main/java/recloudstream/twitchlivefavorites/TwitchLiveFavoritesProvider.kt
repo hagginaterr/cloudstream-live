@@ -327,6 +327,7 @@ private val cachedGameNames: MutableMap<String, Pair<Long, String>> = mutableMap
     )
 
     private data class TwitchPlaybackAccessTokenData(
+        val streamPlaybackAccessToken: TwitchPlaybackAccessToken? = null,
         val videoPlaybackAccessToken: TwitchPlaybackAccessToken? = null,
     )
 
@@ -1707,6 +1708,107 @@ private fun normalizeChannel(value: String): String {
             ?.takeIf { it.value.isNotBlank() && it.signature.isNotBlank() }
     }
 
+    private suspend fun fetchTwitchLivePlaybackToken(channelLogin: String): TwitchPlaybackAccessToken? {
+        val cleanLogin = normalizeChannel(channelLogin)
+        if (cleanLogin.isBlank()) return null
+
+        val query = """
+            query PlaybackAccessToken_Template(${'$'}vodID: ID!, ${'$'}isVod: Boolean!, ${'$'}login: String!, ${'$'}isLive: Boolean!, ${'$'}playerType: String!) {
+                streamPlaybackAccessToken(channelName: ${'$'}login, params: {platform: "web", playerBackend: "mediaplayer", playerType: ${'$'}playerType}) @include(if: ${'$'}isLive) {
+                    value
+                    signature
+                }
+                videoPlaybackAccessToken(id: ${'$'}vodID, params: {platform: "web", playerBackend: "mediaplayer", playerType: ${'$'}playerType}) @include(if: ${'$'}isVod) {
+                    value
+                    signature
+                }
+            }
+        """.trimIndent()
+
+        val response = twitchGqlPost<TwitchPlaybackAccessTokenResponse>(
+            mapOf(
+                "operationName" to "PlaybackAccessToken_Template",
+                "query" to query,
+                "variables" to mapOf(
+                    "isLive" to true,
+                    "login" to cleanLogin,
+                    "isVod" to false,
+                    "vodID" to "",
+                    "playerType" to "site",
+                ),
+            ),
+        ) ?: return null
+
+        return response.data?.streamPlaybackAccessToken
+            ?.takeIf { it.value.isNotBlank() && it.signature.isNotBlank() }
+    }
+
+    private fun twitchLiveMasterPlaylistUrl(
+        channelLogin: String,
+        token: TwitchPlaybackAccessToken,
+    ): String {
+        val cleanLogin = normalizeChannel(channelLogin)
+        val cacheBuster = kotlin.random.Random.nextInt(100_000, 999_999)
+        val query = listOf(
+            "allow_source=true",
+            "allow_audio_only=true",
+            "fast_bread=true",
+            "p=$cacheBuster",
+            "player_backend=mediaplayer",
+            "playlist_include_framerate=true",
+            "reassignments_supported=true",
+            "sig=${encode(token.signature)}",
+            "token=${encode(token.value)}",
+            "supported_codecs=h264",
+            "cdm=wv",
+            "player_version=1.28.0",
+        ).joinToString("&")
+        return "https://usher.ttvnw.net/api/channel/hls/$cleanLogin.m3u8?$query"
+    }
+
+    private suspend fun fetchDirectTwitchLiveLinks(
+        channelLogin: String,
+    ): Pair<List<ExtractorLink>, Map<String, String>> {
+        val cleanLogin = normalizeChannel(channelLogin)
+        if (cleanLogin.isBlank()) return emptyList<ExtractorLink>() to emptyMap()
+
+        val token = fetchTwitchLivePlaybackToken(cleanLogin)
+            ?: return emptyList<ExtractorLink>() to emptyMap()
+        val masterUrl = twitchLiveMasterPlaylistUrl(cleanLogin, token)
+        val body = fetchTwitchPlaylistText(masterUrl)
+            ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
+            ?: return emptyList<ExtractorLink>() to emptyMap()
+
+        val parsed = parseTwitchVodMasterPlaylist(
+            masterUrl = masterUrl,
+            body = body,
+            linkNamePrefix = name,
+        )
+        val avUrls = linkedMapOf<String, String>()
+        parsed.forEach { link ->
+            val label = link.name.removePrefix(name).trim().ifBlank { "Auto" }
+            if (!label.equals("Audio Only", ignoreCase = true)) {
+                avUrls.putIfAbsent(label, link.url)
+            }
+        }
+
+        val links = parsed.ifEmpty {
+            listOf(
+                newExtractorLink(
+                    name,
+                    "$name Auto",
+                    masterUrl,
+                ) {
+                    this.type = ExtractorLinkType.M3U8
+                    this.quality = getQualityFromName("auto")
+                    this.referer = "https://www.twitch.tv/"
+                    this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                },
+            )
+        }
+        return links to avUrls
+    }
+
     private fun twitchVodMasterPlaylistQuery(token: TwitchPlaybackAccessToken): String {
         return listOf(
             "allow_source=true",
@@ -2930,27 +3032,28 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
         }
 
         // TwitchLiveRewindEventSelectionPatch:
-        // Resolve the normal live edge and the active archive concurrently. When
-        // Twitch exposes the archive as a growing EVENT playlist, prefer it because
-        // its seek window starts at broadcast time zero. Keep channel HLS as fallback.
+        // Resolve the normal live edge (directly via Twitch GQL + Usher) and the
+        // active archive concurrently. When Twitch exposes the archive as a growing
+        // EVENT playlist, prefer it because its seek window starts at broadcast time
+        // zero. Keep direct channel HLS as fallback (especially for non-VOD streams).
+        val channelLogin = normalizeChannel(data)
         val liveResolution = coroutineScope {
-            val liveLinksDeferred = async {
+            val directLiveDeferred = async {
                 runCatching {
-                    app.get("https://pwn.sh/tools/streamapi.py?url=$data").parsed<ApiResponse>()
-                }.getOrNull()
+                    fetchDirectTwitchLiveLinks(channelLogin)
+                }.getOrElse { emptyList<ExtractorLink>() to emptyMap() }
             }
             val currentArchiveDeferred = async {
                 fetchCurrentLivePastBroadcast(data)
             }
-            liveLinksDeferred.await() to currentArchiveDeferred.await()
+            directLiveDeferred.await() to currentArchiveDeferred.await()
         }
 
         val currentVodChatId = liveResolution.second
             ?.id
             ?.filter { it.isDigit() }
             ?.takeIf { it.isNotBlank() }
-        val liveResponse = liveResolution.first
-        val liveAvUrls = liveResponse?.urls
+        val (directLiveLinks, directLiveAvUrls) = liveResolution.first
         val rewindLinks = if (currentVodChatId != null) {
             fetchTwitchLiveRewindLinks(currentVodChatId)
         } else {
@@ -2963,11 +3066,22 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 explicitVodChatId = currentVodChatId,
                 liveDvr = true,
                 liveRewindSource = true,
-                liveAvUrls = liveAvUrls,
+                liveAvUrls = directLiveAvUrls.ifEmpty { null },
             )
         }
 
-        val response = liveResponse ?: return false
+        if (directLiveLinks.isNotEmpty()) {
+            return emit(
+                links = directLiveLinks,
+                explicitVodChatId = currentVodChatId,
+                liveDvr = currentVodChatId != null,
+            )
+        }
+
+        // Last-resort fallback to streamapi.py if direct Twitch GQL/Usher returned nothing.
+        val response = runCatching {
+            app.get("https://pwn.sh/tools/streamapi.py?url=$data").parsed<ApiResponse>()
+        }.getOrNull() ?: return false
         val liveLinks = response.urls?.map { (qualityName, streamUrl) ->
             val quality = getQualityFromName(qualityName.substringBefore("p"))
             newExtractorLink(
@@ -2977,7 +3091,8 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             ) {
                 this.type = ExtractorLinkType.M3U8
                 this.quality = quality
-                this.referer = ""
+                this.referer = "https://www.twitch.tv/"
+                this.headers = mapOf("User-Agent" to twitchWebUserAgent)
             }
         }.orEmpty()
 
