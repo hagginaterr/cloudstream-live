@@ -565,7 +565,7 @@ internal object TwitchChatMessageRows {
     private val pendingViewportFits =
         java.util.WeakHashMap<ScrollView, ViewTreeObserver.OnPreDrawListener>()
 
-    internal fun fitAndScrollToBottom(scrollView: ScrollView) {
+    internal fun fitAndScrollToBottom(scrollView: ScrollView, trimToViewport: Boolean = true) {
         val observer = scrollView.viewTreeObserver
         if (!observer.isAlive) return
 
@@ -599,13 +599,15 @@ internal object TwitchChatMessageRows {
                     return true
                 }
 
-                var contentHeight = measuredMessageContentHeight(container)
                 var removedOldestRow = false
-                while (container.childCount > 1 && contentHeight > viewportHeight) {
-                    val oldestRow = container.getChildAt(0)
-                    contentHeight -= measuredOuterHeight(oldestRow)
-                    container.removeViewAt(0)
-                    removedOldestRow = true
+                if (trimToViewport) {
+                    var contentHeight = measuredMessageContentHeight(container)
+                    while (container.childCount > 1 && contentHeight > viewportHeight) {
+                        val oldestRow = container.getChildAt(0)
+                        contentHeight -= measuredOuterHeight(oldestRow)
+                        container.removeViewAt(0)
+                        removedOldestRow = true
+                    }
                 }
 
                 if (removedOldestRow) {

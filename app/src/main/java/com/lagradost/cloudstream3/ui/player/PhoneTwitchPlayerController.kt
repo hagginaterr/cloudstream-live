@@ -59,7 +59,7 @@ class PhoneTwitchPlayerController(
     private var actionBarChannelText: TextView? = null
     private var actionBarAvatarView: ImageView? = null
     private var lastLoadedAvatarUrl: String? = null
-    private var audioOnlyButton: TextView? = null
+    private var audioOnlyButton: ImageButton? = null
     private var chatDockHost: FrameLayout? = null
     private var originalChatParent: ViewGroup? = null
     private var originalChatIndex: Int = -1
@@ -77,17 +77,24 @@ class PhoneTwitchPlayerController(
 
     fun isPortraitDocked(): Boolean = initialized && currentlyPortraitDocked
 
-    private fun createPillButton(label: String, onClick: () -> Unit): TextView {
-        return TextView(playerBackground.context).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.twitch_player_profile_button_bg)
-            setPadding(10.toPx, 6.toPx, 10.toPx, 6.toPx)
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
+    private fun createIconButton(
+        iconRes: Int,
+        description: String,
+        onClick: () -> Unit,
+    ): ImageButton {
+        val outValue = TypedValue()
+        playerBackground.context.theme.resolveAttribute(
+            android.R.attr.selectableItemBackgroundBorderless,
+            outValue,
+            true,
+        )
+        return ImageButton(playerBackground.context).apply {
+            setImageResource(iconRes)
+            setColorFilter(Color.WHITE)
+            setBackgroundResource(outValue.resourceId)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = description
+            setPadding(5.toPx, 5.toPx, 5.toPx, 5.toPx)
             setOnClickListener { onClick() }
         }
     }
@@ -144,7 +151,7 @@ class PhoneTwitchPlayerController(
             ConstraintLayout.LayoutParams(0, 0),
         )
 
-        // 2. Bottom dock (2-row action bar + docked Twitch chat) for portrait mode
+        // 2. Bottom dock (single sleek icon bar + docked Twitch chat) for portrait mode
         val dock = LinearLayout(context).apply {
             id = View.generateViewId()
             orientation = LinearLayout.VERTICAL
@@ -152,12 +159,11 @@ class PhoneTwitchPlayerController(
             visibility = View.GONE
         }
 
-        // Row 1: clickable streamer avatar + name | Audio | Pop-out | Fullscreen
         val actionBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#FF18181B"))
-            setPadding(10.toPx, 8.toPx, 8.toPx, 6.toPx)
+            setPadding(8.toPx, 6.toPx, 6.toPx, 6.toPx)
         }
 
         val streamerRow = LinearLayout(context).apply {
@@ -165,7 +171,7 @@ class PhoneTwitchPlayerController(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setPadding(2.toPx, 2.toPx, 8.toPx, 2.toPx)
+            setPadding(2.toPx, 2.toPx, 6.toPx, 2.toPx)
             setOnClickListener {
                 onOpenStreamerChannel()
             }
@@ -188,12 +194,12 @@ class PhoneTwitchPlayerController(
         actionBarAvatarView = avatarView
         streamerRow.addView(
             avatarCard,
-            LinearLayout.LayoutParams(28.toPx, 28.toPx).apply { marginEnd = 8.toPx },
+            LinearLayout.LayoutParams(28.toPx, 28.toPx).apply { marginEnd = 6.toPx },
         )
 
         val channelText = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -213,90 +219,55 @@ class PhoneTwitchPlayerController(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
 
-        val audioBtn = createPillButton("Audio") {
+        val btnSize = 34.toPx
+        val btnGap = 2.toPx
+
+        actionBar.addView(
+            createIconButton(R.drawable.ic_baseline_keyboard_arrow_left_24, "Back 10s") {
+                player.seekTime(-10_000L, PlayerEventSource.UI)
+            },
+            LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = btnGap },
+        )
+
+        actionBar.addView(
+            createIconButton(R.drawable.ic_baseline_keyboard_arrow_right_24, "Forward 10s") {
+                player.seekTime(10_000L, PlayerEventSource.UI)
+            },
+            LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = btnGap },
+        )
+
+        actionBar.addView(
+            createIconButton(R.drawable.ic_player_quality_options_modern, "Quality") {
+                onOpenQualityOptions()
+            },
+            LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = btnGap },
+        )
+
+        val audioBtn = createIconButton(R.drawable.baseline_headphones_24, "Audio-only") {
             setAudioOnly(activity, !player.isAudioOnlyMode())
         }
         actionBar.addView(
             audioBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = 6.toPx },
+            LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = btnGap },
         )
         audioOnlyButton = audioBtn
 
-        val pipBtn = createPillButton("Pop-out") {
-            enterPip(activity)
-        }
         actionBar.addView(
-            pipBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = 4.toPx },
+            createIconButton(R.drawable.ic_baseline_picture_in_picture_alt_24, "Pop-out") {
+                enterPip(activity)
+            },
+            LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = btnGap },
         )
 
-        val fullscreenBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.baseline_fullscreen_24)
-            setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "Fullscreen"
-            setPadding(6.toPx, 6.toPx, 6.toPx, 6.toPx)
-            setOnClickListener {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
-        }
         actionBar.addView(
-            fullscreenBtn,
-            LinearLayout.LayoutParams(34.toPx, 34.toPx),
+            createIconButton(R.drawable.baseline_fullscreen_24, "Fullscreen") {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            },
+            LinearLayout.LayoutParams(btnSize, btnSize),
         )
 
         dock.addView(
             actionBar,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
-        // Row 2: slim utility bar with -10s | +10s | Quality
-        val controlsBar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#FF141418"))
-            setPadding(10.toPx, 4.toPx, 10.toPx, 6.toPx)
-        }
-
-        val rewBtn = createPillButton("« 10s") {
-            player.seekTime(-10_000L, PlayerEventSource.UI)
-        }
-        controlsBar.addView(
-            rewBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 6.toPx
-            },
-        )
-
-        val ffwBtn = createPillButton("10s »") {
-            player.seekTime(10_000L, PlayerEventSource.UI)
-        }
-        controlsBar.addView(
-            ffwBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 6.toPx
-            },
-        )
-
-        val qualityBtn = createPillButton("Quality") {
-            onOpenQualityOptions()
-        }
-        controlsBar.addView(
-            qualityBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-
-        dock.addView(
-            controlsBar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -384,7 +355,9 @@ class PhoneTwitchPlayerController(
         val context = playerBackground.context
         player.setAudioOnlyMode(enabled)
         audioOnlyOverlay?.isVisible = enabled
-        audioOnlyButton?.text = if (enabled) "Video" else "Audio"
+        audioOnlyButton?.setColorFilter(
+            if (enabled) Color.parseColor("#FF9147FF") else Color.WHITE
+        )
         val label = getChannelLabel()
         audioOnlyTitleText?.text = "$label — Audio Only"
         if (enabled) {

@@ -641,6 +641,10 @@ internal class TwitchLiveChatUiController(
         )
         phoneChatScaleDetector = detector
         scroller.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                chatScrollAnimator?.cancel()
+                chatScrollAnimator = null
+            }
             detector.onTouchEvent(event)
             // Consume touch during multi-finger pinch so ScrollView does not jitter-scroll.
             event.pointerCount >= 2 || detector.isInProgress
@@ -672,7 +676,7 @@ internal class TwitchLiveChatUiController(
             messages.forEach { message -> container.addView(createMessageRow(container, message)) }
             lastSubmittedMessageIds = desiredIds
             if (wasNearBottom) {
-                TwitchChatMessageRows.fitAndScrollToBottom(scrollView)
+                TwitchChatMessageRows.fitAndScrollToBottom(scrollView, trimToViewport = !portraitDocked)
             } else {
                 scrollView.post { scrollView.scrollTo(0, prevScrollY) }
             }
@@ -821,7 +825,10 @@ internal class TwitchLiveChatUiController(
             if (removedHeight > 0) {
                 scrollView.scrollTo(0, (scrollView.scrollY - removedHeight).coerceAtLeast(0))
             }
-            TwitchChatMessageRows.fitAndScrollToBottom(scrollView)
+            val portraitDocked = isPortraitChatDocked()
+            if (!portraitDocked || !phoneChatUserScrolledUp) {
+                TwitchChatMessageRows.fitAndScrollToBottom(scrollView, trimToViewport = !portraitDocked)
+            }
         }
         pendingChatSettle = settle
         scrollView.postDelayed(settle, CHAT_SCROLL_SETTLE_DELAY_MS)
