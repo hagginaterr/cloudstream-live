@@ -13,8 +13,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.cardview.widget.CardView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.view.isGone
@@ -24,14 +26,16 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
+import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
 import recloudstream.twitchlivefavorites.TwitchAudioOnlyService
 
 /**
  * Manages the phone-mode Twitch player experience without touching Android TV:
- * - Portrait mode: 16:9 video on top with clean, non-cramped controls; compact action bar
- *   (channel name, Audio-Only, Pop-out, Fullscreen); and the existing Twitch chat overlay
- *   docked below filling the rest of the screen.
+ * - Portrait mode: 16:9 video on top with minimal controls (Back, title, Play/Pause, seekbar);
+ *   clean 2-row action bar below video (Row 1: clickable avatar/channel + Audio + Pop-out + Fullscreen;
+ *   Row 2: -10s + +10s + Quality); and the existing Twitch chat docked below filling the rest of
+ *   the screen with scrollback history and pinch-to-zoom.
  * - Landscape mode: fullscreen video, normal controls, chat returns to its overlay container.
  * - PiP mode: hides docked chat and action bar for clean floating video.
  * - Audio-only mode: disables video track rendering and runs TwitchAudioOnlyService so audio
@@ -42,6 +46,9 @@ class PhoneTwitchPlayerController(
     private val playerView: PlayerView,
     private val player: IPlayer,
     private val getChannelLabel: () -> String,
+    private val getChannelAvatarUrl: () -> String?,
+    private val onOpenStreamerChannel: () -> Unit,
+    private val onOpenQualityOptions: () -> Unit,
     private val ensureChatVisibleInPortrait: () -> Unit,
 ) {
     private var initialized = false
@@ -50,6 +57,8 @@ class PhoneTwitchPlayerController(
     private var audioOnlyTitleText: TextView? = null
     private var bottomDock: LinearLayout? = null
     private var actionBarChannelText: TextView? = null
+    private var actionBarAvatarView: ImageView? = null
+    private var lastLoadedAvatarUrl: String? = null
     private var audioOnlyButton: TextView? = null
     private var chatDockHost: FrameLayout? = null
     private var originalChatParent: ViewGroup? = null
@@ -67,6 +76,21 @@ class PhoneTwitchPlayerController(
     private fun isPhoneMode(): Boolean = !isLayout(TV or EMULATOR)
 
     fun isPortraitDocked(): Boolean = initialized && currentlyPortraitDocked
+
+    private fun createPillButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(playerBackground.context).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.twitch_player_profile_button_bg)
+            setPadding(10.toPx, 6.toPx, 10.toPx, 6.toPx)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
 
     fun attach(activity: Activity?) {
         if (!isPhoneMode() || initialized) return
@@ -120,7 +144,7 @@ class PhoneTwitchPlayerController(
             ConstraintLayout.LayoutParams(0, 0),
         )
 
-        // 2. Bottom dock (action bar + docked Twitch chat) for portrait mode
+        // 2. Bottom dock (2-row action bar + docked Twitch chat) for portrait mode
         val dock = LinearLayout(context).apply {
             id = View.generateViewId()
             orientation = LinearLayout.VERTICAL
@@ -128,12 +152,44 @@ class PhoneTwitchPlayerController(
             visibility = View.GONE
         }
 
+        // Row 1: clickable streamer avatar + name | Audio | Pop-out | Fullscreen
         val actionBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#FF18181B"))
-            setPadding(12.toPx, 8.toPx, 8.toPx, 8.toPx)
+            setPadding(10.toPx, 8.toPx, 8.toPx, 6.toPx)
         }
+
+        val streamerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(2.toPx, 2.toPx, 8.toPx, 2.toPx)
+            setOnClickListener {
+                onOpenStreamerChannel()
+            }
+        }
+
+        val avatarCard = CardView(context).apply {
+            radius = 14.toPx.toFloat()
+            cardElevation = 0f
+            setCardBackgroundColor(Color.parseColor("#FF2A2A35"))
+        }
+        val avatarView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.twitch_player_streamer_avatar_placeholder)
+            contentDescription = "Open streamer channel"
+        }
+        avatarCard.addView(
+            avatarView,
+            FrameLayout.LayoutParams(28.toPx, 28.toPx),
+        )
+        actionBarAvatarView = avatarView
+        streamerRow.addView(
+            avatarCard,
+            LinearLayout.LayoutParams(28.toPx, 28.toPx).apply { marginEnd = 8.toPx },
+        )
 
         val channelText = TextView(context).apply {
             setTextColor(Color.WHITE)
@@ -143,22 +199,22 @@ class PhoneTwitchPlayerController(
             ellipsize = android.text.TextUtils.TruncateAt.END
             text = getChannelLabel()
         }
-        actionBar.addView(
+        streamerRow.addView(
             channelText,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
         )
         actionBarChannelText = channelText
 
-        val audioBtn = TextView(context).apply {
-            text = "Audio"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.twitch_player_profile_button_bg)
-            setPadding(10.toPx, 6.toPx, 10.toPx, 6.toPx)
-            setOnClickListener {
-                setAudioOnly(activity, !player.isAudioOnlyMode())
-            }
+        actionBar.addView(
+            streamerRow,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+
+        val audioBtn = createPillButton("Audio") {
+            setAudioOnly(activity, !player.isAudioOnlyMode())
         }
         actionBar.addView(
             audioBtn,
@@ -169,16 +225,8 @@ class PhoneTwitchPlayerController(
         )
         audioOnlyButton = audioBtn
 
-        val pipBtn = TextView(context).apply {
-            text = "Pop-out"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.twitch_player_profile_button_bg)
-            setPadding(10.toPx, 6.toPx, 10.toPx, 6.toPx)
-            setOnClickListener {
-                enterPip(activity)
-            }
+        val pipBtn = createPillButton("Pop-out") {
+            enterPip(activity)
         }
         actionBar.addView(
             pipBtn,
@@ -200,11 +248,55 @@ class PhoneTwitchPlayerController(
         }
         actionBar.addView(
             fullscreenBtn,
-            LinearLayout.LayoutParams(36.toPx, 36.toPx),
+            LinearLayout.LayoutParams(34.toPx, 34.toPx),
         )
 
         dock.addView(
             actionBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        // Row 2: slim utility bar with -10s | +10s | Quality
+        val controlsBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#FF141418"))
+            setPadding(10.toPx, 4.toPx, 10.toPx, 6.toPx)
+        }
+
+        val rewBtn = createPillButton("« 10s") {
+            player.seekTime(-10_000L, PlayerEventSource.UI)
+        }
+        controlsBar.addView(
+            rewBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 6.toPx
+            },
+        )
+
+        val ffwBtn = createPillButton("10s »") {
+            player.seekTime(10_000L, PlayerEventSource.UI)
+        }
+        controlsBar.addView(
+            ffwBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 6.toPx
+            },
+        )
+
+        val qualityBtn = createPillButton("Quality") {
+            onOpenQualityOptions()
+        }
+        controlsBar.addView(
+            qualityBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+
+        dock.addView(
+            controlsBar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -272,6 +364,11 @@ class PhoneTwitchPlayerController(
         if (!isPhoneMode() || !initialized) return
         val label = getChannelLabel()
         actionBarChannelText?.text = label
+        val avatarUrl = getChannelAvatarUrl()?.trim()?.takeIf { it.isNotBlank() }
+        if (avatarUrl != null && avatarUrl != lastLoadedAvatarUrl) {
+            lastLoadedAvatarUrl = avatarUrl
+            actionBarAvatarView?.loadImage(avatarUrl)
+        }
         if (player.isAudioOnlyMode()) {
             audioOnlyTitleText?.text = "$label — Audio Only"
             TwitchAudioOnlyService.update(
@@ -424,14 +521,15 @@ class PhoneTwitchPlayerController(
     }
 
     /**
-     * Cleans up cramped TV-style controls inside the 16:9 portrait video box,
-     * restoring full defaults when rotating back to landscape.
+     * Keeps only essential controls on the 16:9 portrait video box (Back, compact title,
+     * Play/Pause, seekbar). Seek -10s/+10s, Quality, and Streamer channel live in the bar below.
+     * Everything is restored cleanly in landscape.
      */
     fun applyPortraitControls(isPortrait: Boolean) {
         val centerMenu = playerView.findViewById<View>(R.id.player_center_menu)
         centerMenu?.apply {
-            scaleX = if (isPortrait) 0.68f else 1f
-            scaleY = if (isPortrait) 0.68f else 1f
+            scaleX = if (isPortrait) 0.78f else 1f
+            scaleY = if (isPortrait) 0.78f else 1f
         }
 
         val titleView = playerView.findViewById<TextView>(R.id.player_video_title)
@@ -440,18 +538,28 @@ class PhoneTwitchPlayerController(
             maxLines = if (isPortrait) 1 else 2
         }
 
+        val rewHolder = playerView.findViewById<View>(R.id.player_rew_holder)
+        val ffwHolder = playerView.findViewById<View>(R.id.player_ffwd_holder)
+        val sourcesBtn = playerView.findViewById<View>(R.id.player_sources_btt)
         val rezView = playerView.findViewById<View>(R.id.player_video_title_rez)
         val lockButton = playerView.findViewById<View>(R.id.player_lock)
         val lockHolder = playerView.findViewById<View>(R.id.player_lock_holder)
         val chatButton = playerView.findViewById<View>(R.id.twitch_player_chat_button)
         val streamerChip = playerView.findViewById<View>(R.id.twitch_player_streamer_chip)
+
         if (isPortrait) {
+            rewHolder?.isGone = true
+            ffwHolder?.isGone = true
+            sourcesBtn?.isGone = true
             rezView?.isGone = true
             lockButton?.isGone = true
             lockHolder?.isGone = true
             chatButton?.isGone = true
             streamerChip?.isGone = true
         } else {
+            rewHolder?.isVisible = true
+            ffwHolder?.isVisible = true
+            sourcesBtn?.isVisible = true
             rezView?.isVisible = true
             lockButton?.isVisible = true
             lockHolder?.isVisible = true

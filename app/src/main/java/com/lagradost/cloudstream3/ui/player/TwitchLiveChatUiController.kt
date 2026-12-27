@@ -536,15 +536,47 @@ internal class TwitchLiveChatUiController(
         overlay.addView(statusTextView(statusText).apply { tag = "twitch_chat_status" })
     }
 
+    private var phoneChatZoomFactor: Float = 1.0f
+    private var phoneChatUserScrolledUp: Boolean = false
+    private var phoneChatScaleDetector: android.view.ScaleGestureDetector? = null
+
+    private fun loadPhoneChatZoomFactor(): Float {
+        return root.context
+            .getSharedPreferences("twitch_phone_chat_prefs", Context.MODE_PRIVATE)
+            .getFloat("chat_zoom_factor", 1.0f)
+            .coerceIn(0.7f, 1.9f)
+    }
+
+    private fun savePhoneChatZoomFactor(factor: Float) {
+        root.context
+            .getSharedPreferences("twitch_phone_chat_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putFloat("chat_zoom_factor", factor.coerceIn(0.7f, 1.9f))
+            .apply()
+    }
+
+    private fun isPortraitChatDocked(): Boolean = PhoneTwitchPlayerController.activeChatDockHost() != null
+
+    private fun isScrollerNearBottom(scrollView: ScrollView): Boolean {
+        val child = scrollView.getChildAt(0) ?: return true
+        val bottomDelta = child.bottom - (scrollView.height + scrollView.scrollY)
+        return bottomDelta <= dp(64)
+    }
+
     private fun ensureMessageViewport(overlay: LinearLayout): Pair<ScrollView, LinearLayout> {
+        val portraitDocked = isPortraitChatDocked()
         val existingScroller = messageScroller
         val existingContainer = messageContainer
         if (existingScroller?.parent === overlay && existingContainer?.parent === existingScroller) {
+            if (portraitDocked && !existingScroller.isEnabled) {
+                configureScrollerForPortrait(existingScroller)
+            }
             return existingScroller to existingContainer
         }
 
         resetMessageViewport()
         overlay.removeAllViews()
+        phoneChatZoomFactor = loadPhoneChatZoomFactor()
         val isTv = isTvDevice()
         val scroller = ScrollView(root.context).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -555,13 +587,16 @@ internal class TwitchLiveChatUiController(
             isFillViewport = true
             clipToPadding = false
             clipChildren = false
-            isVerticalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = portraitDocked
             isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+            overScrollMode = if (portraitDocked) View.OVER_SCROLL_IF_CONTENT_SCROLLS else View.OVER_SCROLL_NEVER
             isFocusable = false
             isFocusableInTouchMode = false
-            isClickable = false
-            isEnabled = false
+            isClickable = portraitDocked
+            isEnabled = portraitDocked
+        }
+        if (portraitDocked) {
+            configureScrollerForPortrait(scroller)
         }
         val container = LinearLayout(root.context).apply {
             orientation = LinearLayout.VERTICAL
@@ -582,12 +617,44 @@ internal class TwitchLiveChatUiController(
         return scroller to container
     }
 
+    private fun configureScrollerForPortrait(scroller: ScrollView) {
+        scroller.isEnabled = true
+        scroller.isClickable = true
+        scroller.isVerticalScrollBarEnabled = true
+        scroller.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        scroller.setOnScrollChangeListener { _, _, _, _, _ ->
+            phoneChatUserScrolledUp = !isScrollerNearBottom(scroller)
+        }
+        val detector = android.view.ScaleGestureDetector(
+            root.context,
+            object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+                    val next = (phoneChatZoomFactor * d.scaleFactor).coerceIn(0.7f, 1.9f)
+                    if (kotlin.math.abs(next - phoneChatZoomFactor) >= 0.02f) {
+                        phoneChatZoomFactor = next
+                        savePhoneChatZoomFactor(next)
+                        render(rebuildRows = true)
+                    }
+                    return true
+                }
+            },
+        )
+        phoneChatScaleDetector = detector
+        scroller.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            // Consume touch during multi-finger pinch so ScrollView does not jitter-scroll.
+            event.pointerCount >= 2 || detector.isInProgress
+        }
+    }
+
     private fun updateMessageRows(
         scrollView: ScrollView,
         container: LinearLayout,
         messages: List<TwitchLiveChat.LiveMessage>,
         rebuildRows: Boolean,
     ) {
+        val portraitDocked = isPortraitChatDocked()
+        val wasNearBottom = !portraitDocked || !phoneChatUserScrolledUp || isScrollerNearBottom(scrollView)
         val desiredIds = messages.map { it.id }
         val appendStart = if (!rebuildRows) {
             appendStartIndex(lastSubmittedMessageIds, desiredIds)
@@ -599,11 +666,16 @@ internal class TwitchLiveChatUiController(
             containerHasMessage(container, lastSubmittedMessageIds.lastOrNull())
 
         if (!canAppend) {
+            val prevScrollY = scrollView.scrollY
             cancelChatMotion()
             container.removeAllViews()
             messages.forEach { message -> container.addView(createMessageRow(container, message)) }
             lastSubmittedMessageIds = desiredIds
-            TwitchChatMessageRows.fitAndScrollToBottom(scrollView)
+            if (wasNearBottom) {
+                TwitchChatMessageRows.fitAndScrollToBottom(scrollView)
+            } else {
+                scrollView.post { scrollView.scrollTo(0, prevScrollY) }
+            }
             return
         }
 
@@ -621,10 +693,12 @@ internal class TwitchLiveChatUiController(
         }
         lastSubmittedMessageIds = desiredIds
 
-        if (added) {
-            animateChatToBottom(scrollView, container)
-        } else {
-            scheduleChatSettle(scrollView, container)
+        if (wasNearBottom) {
+            if (added) {
+                animateChatToBottom(scrollView, container)
+            } else {
+                scheduleChatSettle(scrollView, container)
+            }
         }
     }
 
@@ -655,6 +729,12 @@ internal class TwitchLiveChatUiController(
         container: LinearLayout,
         message: TwitchLiveChat.LiveMessage,
     ): View {
+        val effectiveSettings = if (isPortraitChatDocked()) {
+            val scaledSp = (settings.clampedFontSizeSp * phoneChatZoomFactor).toInt().coerceIn(9, 28)
+            settings.copy(fontSizeSp = scaledSp)
+        } else {
+            settings
+        }
         return TwitchChatMessageRows.create(
             container = container,
             scope = scope,
@@ -667,7 +747,7 @@ internal class TwitchLiveChatUiController(
             badges = message.badges,
             isTv = isTvDevice(),
             emotes = message.emotes,
-            settings = settings,
+            settings = effectiveSettings,
         ).apply {
             tag = message.id
         }
@@ -813,9 +893,14 @@ internal class TwitchLiveChatUiController(
         }
     }    private fun maxVisibleMessages(): Int = visibleMessageLimit(overlayView())
 
-    private fun maxBufferedMessages(): Int = if (isTvDevice()) 220 else 180
+    private fun maxBufferedMessages(): Int = when {
+        isPortraitChatDocked() -> 600
+        isTvDevice() -> 220
+        else -> 180
+    }
 
     private fun visibleMessageLimit(overlay: LinearLayout?): Int {
+        if (isPortraitChatDocked()) return 600
         val isTv = isTvDevice()
         val layoutHeightPx = overlay?.layoutParams?.height ?: 0
         val measuredHeightPx = overlay?.height ?: 0

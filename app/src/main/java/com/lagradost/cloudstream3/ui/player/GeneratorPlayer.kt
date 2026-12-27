@@ -1752,6 +1752,17 @@ private fun renderTwitchPlayerChatMessages(
                     ?: currentMeta?.let { (it as? ResultEpisode)?.name }
                     ?: "Twitch"
             },
+            getChannelAvatarUrl = {
+                currentTwitchStreamerOverlay()?.avatarUrl
+            },
+            onOpenStreamerChannel = {
+                currentTwitchStreamerOverlay()?.let { overlay ->
+                    openTwitchStreamerProfile(overlay)
+                }
+            },
+            onOpenQualityOptions = {
+                pv.findViewById<View>(R.id.player_sources_btt)?.performClick()
+            },
             ensureChatVisibleInPortrait = {
                 if (!twitchPlayerChatVisible && currentTwitchPlayerChatTarget() != null) {
                     twitchPlayerChatVisible = true
