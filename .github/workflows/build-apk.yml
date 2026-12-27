@@ -84,6 +84,29 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk' }}
         run: ./gradlew :app:assembleStableDebug --build-cache --no-daemon --stacktrace
 
+      - name: Version and list APK outputs
+        id: version_apk
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk' }}
+        run: |
+          VERSION_NAME="$(sed -n 's/^versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n1)"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="dev"
+          fi
+          BUILD_DATE="$(date -u +%Y%m%d)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SRC_APK="$(find app/build/outputs/apk/stable/debug -maxdepth 1 -type f -name '*.apk' | head -n1)"
+          if [ -z "$SRC_APK" ]; then
+            echo "No APK found in app/build/outputs/apk/stable/debug" >&2
+            exit 1
+          fi
+          DEST_DIR="app/build/outputs/apk/versioned"
+          mkdir -p "$DEST_DIR"
+          VERSIONED_NAME="Twizzle-v${VERSION_NAME}-${BUILD_DATE}-${SHORT_SHA}-stable-debug.apk"
+          cp "$SRC_APK" "${DEST_DIR}/${VERSIONED_NAME}"
+          echo "apk_path=${DEST_DIR}/${VERSIONED_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${VERSIONED_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "${DEST_DIR}/${VERSIONED_NAME}"
+
       - name: List APK outputs
         if: always()
         run: find app/build/outputs/apk -type f -name "*.apk" -print || true
@@ -92,7 +115,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk' }}
         uses: actions/upload-artifact@v4
         with:
-          name: Twizzle-stable-debug
-          path: app/build/outputs/apk/stable/debug/*.apk
+          name: ${{ steps.version_apk.outputs.apk_name || 'Twizzle-stable-debug' }}
+          path: ${{ steps.version_apk.outputs.apk_path || 'app/build/outputs/apk/stable/debug/*.apk' }}
           if-no-files-found: error
           retention-days: 14
