@@ -38,8 +38,8 @@ import java.io.IOException
 import java.io.InputStreamReader
 
 object InAppUpdater {
-    private const val GITHUB_USER_NAME = "recloudstream"
-    private const val GITHUB_REPO = "cloudstream"
+    private const val GITHUB_USER_NAME = "hagginaterr"
+    private const val GITHUB_REPO = "cloudstream-live"
 
     private const val PRERELEASE_PACKAGE_NAME = "com.lagradost.cloudstream3.prerelease"
     private const val LOG_TAG = "InAppUpdater"
@@ -83,14 +83,25 @@ object InAppUpdater {
         @JsonProperty("updateNodeId") @SerialName("updateNodeId") val updateNodeId: String?,
     )
 
+    private fun parseVersionParts(raw: String?): List<Int>? {
+        val match = Regex("""(\d+(?:\.\d+){1,4})""").find(raw.orEmpty()) ?: return null
+        return match.groupValues[1].split(".").mapNotNull { it.toIntOrNull() }.takeIf { it.isNotEmpty() }
+    }
+
+    private fun compareVersionParts(local: List<Int>, remote: List<Int>): Int {
+        val maxLen = maxOf(local.size, remote.size)
+        for (i in 0 until maxLen) {
+            val l = local.getOrElse(i) { 0 }
+            val r = remote.getOrElse(i) { 0 }
+            if (l != r) return l.compareTo(r)
+        }
+        return 0
+    }
+
     private suspend fun Activity.getAppUpdate(installPrerelease: Boolean): Update {
         return try {
-            when {
-                // No updates on debug version
-                BuildConfig.DEBUG -> Update(false, null, null, null, null)
-                BuildConfig.FLAVOR == "prerelease" || installPrerelease -> getPreReleaseUpdate()
-                else -> getReleaseUpdate()
-            }
+            // Twizzle publishes all builds (signed stableDebug APK) as GitHub Releases.
+            getReleaseUpdate()
         } catch (e: Exception) {
             Log.e(LOG_TAG, Log.getStackTraceString(e))
             Update(false, null, null, null, null)
@@ -98,53 +109,40 @@ object InAppUpdater {
     }
 
     private suspend fun Activity.getReleaseUpdate(): Update {
-        val url = "https://api.github.com/repos/$GITHUB_USER_NAME/$GITHUB_REPO/releases"
+        val url = "https://api.github.com/repos/$GITHUB_USER_NAME/$GITHUB_REPO/releases/latest"
         val headers = mapOf("Accept" to "application/vnd.github.v3+json")
-        val response = parseJson<Array<GithubRelease>>(
+        val found = parseJson<GithubRelease>(
             app.get(url, headers = headers).text
-        ).toList()
+        )
 
-        val versionRegex = Regex("""(.*?((\d+)\.(\d+)\.(\d+))\.apk)""")
-        val versionRegexLocal = Regex("""(.*?((\d+)\.(\d+)\.(\d+)).*)""")
-        val foundList = response.filter { rel ->
-            !rel.prerelease
-        }.sortedWith(compareBy { release ->
-            release.assets.firstOrNull { it.contentType == "application/vnd.android.package-archive" }?.name?.let { it1 ->
-                versionRegex.find(it1)?.groupValues?.let {
-                    it[3].toInt() * 100_000_000 + it[4].toInt() * 10_000 + it[5].toInt()
-                }
-            }
-        }).toList()
+        val foundAsset = found.assets.firstOrNull {
+            it.contentType == "application/vnd.android.package-archive" ||
+                it.name.endsWith(".apk", ignoreCase = true)
+        } ?: return Update(false, null, null, null, null)
 
-        val found = foundList.lastOrNull()
-        val foundAsset = found?.assets?.getOrNull(0)
-        val foundVersion = foundAsset?.name?.let { versionRegex.find(it) }
-
-        if (foundVersion == null) {
+        if (foundAsset.browserDownloadUrl.isBlank()) {
             return Update(false, null, null, null, null)
         }
 
-        val currentVersion = packageName?.let {
-            packageManager.getPackageInfo(it, 0)
-        }
+        val remoteVersionString = found.tagName.removePrefix("v").removePrefix("V").ifBlank { foundAsset.name }
+        val remoteParts = parseVersionParts(found.tagName) ?: parseVersionParts(foundAsset.name)
+            ?: return Update(false, null, null, null, null)
 
-        val shouldUpdate = if (foundAsset.browserDownloadUrl.isBlank()) {
-            false
+        val currentVersionName = packageName?.let {
+            runCatching { packageManager.getPackageInfo(it, 0).versionName }.getOrNull()
+        }
+        val localParts = parseVersionParts(currentVersionName)
+
+        val shouldUpdate = if (localParts != null) {
+            compareVersionParts(localParts, remoteParts) < 0
         } else {
-            currentVersion?.versionName?.let { versionName ->
-                versionRegexLocal.find(versionName)?.groupValues?.let {
-                    it[3].toInt() * 100_000_000 + it[4].toInt() * 10_000 + it[5].toInt()
-                }
-            }?.compareTo(
-                foundVersion.groupValues.let {
-                    it[3].toInt() * 100_000_000 + it[4].toInt() * 10_000 + it[5].toInt()
-                })!! < 0
+            false
         }
 
         return Update(
             shouldUpdate,
             foundAsset.browserDownloadUrl,
-            foundVersion.groupValues[2],
+            remoteVersionString,
             found.body,
             found.nodeId
         )
@@ -189,7 +187,7 @@ object InAppUpdater {
     private suspend fun Activity.downloadUpdate(url: String): Boolean {
         try {
             Log.d(LOG_TAG, "Downloading update: $url")
-            val appUpdateName = "CloudStream"
+            val appUpdateName = "Twizzle"
             val appUpdateSuffix = "apk"
 
             // Delete all old updates

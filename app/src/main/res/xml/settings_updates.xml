@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_category_app_updates">
+        <Preference
+            android:icon="@drawable/ic_baseline_autorenew_24"
+            android:key="@string/manual_check_update_key"
+            android:title="@string/check_for_update" />
+
+        <SwitchPreference
+            android:icon="@drawable/ic_baseline_autorenew_24"
+            android:title="Auto check for updates on launch"
+            app:defaultValue="true"
+            app:key="@string/auto_update_key" />
+    </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_category_backup">
         <Preference
