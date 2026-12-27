@@ -344,15 +344,47 @@ internal class TwitchLiveChatUiController(
     }
 
     private fun maybeSeedLiveStartupHistory(target: ChatTarget) {
-        val vodId = target.vodId ?: return
         liveStartupHistoryJob?.cancel()
         liveStartupHistoryJob = scope.launch {
             val seedTarget = target
-            val positionMs = currentVodContentPositionMs()
             val requested = liveStartupBackfillSize()
-            val messages = TwitchVodChat.fetchAt(vodId, positionMs, requested, target.channel)
-            if (activeTarget != seedTarget || messages.isEmpty()) return@launch
-            liveReplaySeedMessages = messages.takeLast(requested)
+            val vodMessages = target.vodId?.let { vodId ->
+                val positionMs = currentVodContentPositionMs()
+                runCatching {
+                    TwitchVodChat.fetchAt(vodId, positionMs, requested, target.channel)
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+
+            val seedMessages = if (vodMessages.size >= requested / 2 && vodMessages.size >= 15) {
+                vodMessages
+            } else {
+                val recent = runCatching {
+                    recloudstream.twitchlivefavorites.TwitchHistoricalChat.fetchRecent(
+                        target.channel,
+                        requested,
+                    )
+                }.getOrDefault(emptyList()).map { msg ->
+                    TwitchLiveChat.LiveMessage(
+                        id = msg.id,
+                        displayName = msg.displayName,
+                        color = msg.color,
+                        timestampMs = msg.timestampMs,
+                        timestampLabel = msg.timestampLabel,
+                        text = msg.text,
+                        badges = msg.badges,
+                    )
+                }
+                if (recent.isEmpty()) {
+                    vodMessages
+                } else {
+                    val vodIds = vodMessages.mapTo(mutableSetOf()) { it.id }
+                    val merged = recent.filter { it.id !in vodIds } + vodMessages
+                    merged.sortedBy { it.timestampMs }
+                }
+            }
+
+            if (activeTarget != seedTarget || seedMessages.isEmpty()) return@launch
+            liveReplaySeedMessages = seedMessages.takeLast(requested)
             latestMessages = combinedLiveMessages()
             if (latestMessages.isNotEmpty()) {
                 statusText = "Live chat"
@@ -538,6 +570,7 @@ internal class TwitchLiveChatUiController(
 
     private var phoneChatZoomFactor: Float = 1.0f
     private var phoneChatUserScrolledUp: Boolean = false
+    private var phoneChatFingerDown: Boolean = false
     private var phoneChatScaleDetector: android.view.ScaleGestureDetector? = null
 
     private fun loadPhoneChatZoomFactor(): Float {
@@ -565,6 +598,9 @@ internal class TwitchLiveChatUiController(
 
     private fun ensureMessageViewport(overlay: LinearLayout): Pair<ScrollView, LinearLayout> {
         val portraitDocked = isPortraitChatDocked()
+        if (portraitDocked) {
+            overlay.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
         val existingScroller = messageScroller
         val existingContainer = messageContainer
         if (existingScroller?.parent === overlay && existingContainer?.parent === existingScroller) {
@@ -623,7 +659,9 @@ internal class TwitchLiveChatUiController(
         scroller.isVerticalScrollBarEnabled = true
         scroller.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         scroller.setOnScrollChangeListener { _, _, _, _, _ ->
-            phoneChatUserScrolledUp = !isScrollerNearBottom(scroller)
+            if (!phoneChatFingerDown) {
+                phoneChatUserScrolledUp = !isScrollerNearBottom(scroller)
+            }
         }
         val detector = android.view.ScaleGestureDetector(
             root.context,
@@ -641,9 +679,26 @@ internal class TwitchLiveChatUiController(
         )
         phoneChatScaleDetector = detector
         scroller.setOnTouchListener { _, event ->
-            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                chatScrollAnimator?.cancel()
-                chatScrollAnimator = null
+            scroller.parent?.requestDisallowInterceptTouchEvent(true)
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN,
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    phoneChatFingerDown = true
+                    cancelChatMotion()
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    phoneChatFingerDown = false
+                    phoneChatUserScrolledUp = false
+                    scroller.post {
+                        if (!phoneChatFingerDown && messageScroller === scroller) {
+                            renderRespectingSlowMode(force = true)
+                            messageContainer?.let { container ->
+                                animateChatToBottom(scroller, container)
+                            }
+                        }
+                    }
+                }
             }
             detector.onTouchEvent(event)
             // Consume touch during multi-finger pinch so ScrollView does not jitter-scroll.
@@ -658,7 +713,10 @@ internal class TwitchLiveChatUiController(
         rebuildRows: Boolean,
     ) {
         val portraitDocked = isPortraitChatDocked()
-        val wasNearBottom = !portraitDocked || !phoneChatUserScrolledUp || isScrollerNearBottom(scrollView)
+        if (portraitDocked && phoneChatFingerDown && !rebuildRows) {
+            return
+        }
+        val wasNearBottom = !portraitDocked || (!phoneChatFingerDown && (!phoneChatUserScrolledUp || isScrollerNearBottom(scrollView)))
         val desiredIds = messages.map { it.id }
         val appendStart = if (!rebuildRows) {
             appendStartIndex(lastSubmittedMessageIds, desiredIds)

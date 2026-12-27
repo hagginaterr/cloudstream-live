@@ -40,8 +40,8 @@ object TwitchHistoricalChat {
 
     suspend fun fetchRecent(channelLogin: String, maxMessages: Int): List<Message> {
         val channel = normalizeLogin(channelLogin) ?: return emptyList()
-        val cappedMax = maxMessages.coerceIn(1, 12)
-        val requestLimit = (cappedMax * 3).coerceIn(cappedMax, 36)
+        val cappedMax = maxMessages.coerceIn(1, 60)
+        val requestLimit = (cappedMax * 2).coerceIn(cappedMax, 120)
         val encodedChannel = URLEncoder.encode(channel, "UTF-8")
         val url = "$ROBOTTY_BASE_URL/api/v2/recent-messages/$encodedChannel" +
             "?limit=$requestLimit&hideModerationMessages=true&hideModeratedMessages=true"
