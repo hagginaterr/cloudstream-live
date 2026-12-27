@@ -3032,28 +3032,30 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
         }
 
         // TwitchLiveRewindEventSelectionPatch:
-        // Resolve the normal live edge (directly via Twitch GQL + Usher) and the
-        // active archive concurrently. When Twitch exposes the archive as a growing
-        // EVENT playlist, prefer it because its seek window starts at broadcast time
-        // zero. Keep direct channel HLS as fallback (especially for non-VOD streams).
+        // Resolve the normal live edge (pwn.sh primary to preserve ad-free playback)
+        // and the active archive concurrently. When Twitch exposes the archive as a
+        // growing EVENT playlist, prefer it because its seek window starts at
+        // broadcast time zero. Keep pwn.sh as primary live source and fall back to
+        // direct Twitch GQL + Usher when pwn.sh is unavailable (e.g. 502).
         val channelLogin = normalizeChannel(data)
         val liveResolution = coroutineScope {
-            val directLiveDeferred = async {
+            val liveLinksDeferred = async {
                 runCatching {
-                    fetchDirectTwitchLiveLinks(channelLogin)
-                }.getOrElse { emptyList<ExtractorLink>() to emptyMap() }
+                    app.get("https://pwn.sh/tools/streamapi.py?url=$data").parsed<ApiResponse>()
+                }.getOrNull()
             }
             val currentArchiveDeferred = async {
                 fetchCurrentLivePastBroadcast(data)
             }
-            directLiveDeferred.await() to currentArchiveDeferred.await()
+            liveLinksDeferred.await() to currentArchiveDeferred.await()
         }
 
         val currentVodChatId = liveResolution.second
             ?.id
             ?.filter { it.isDigit() }
             ?.takeIf { it.isNotBlank() }
-        val (directLiveLinks, directLiveAvUrls) = liveResolution.first
+        val liveResponse = liveResolution.first
+        val liveAvUrls = liveResponse?.urls
         val rewindLinks = if (currentVodChatId != null) {
             fetchTwitchLiveRewindLinks(currentVodChatId)
         } else {
@@ -3066,23 +3068,11 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 explicitVodChatId = currentVodChatId,
                 liveDvr = true,
                 liveRewindSource = true,
-                liveAvUrls = directLiveAvUrls.ifEmpty { null },
+                liveAvUrls = liveAvUrls,
             )
         }
 
-        if (directLiveLinks.isNotEmpty()) {
-            return emit(
-                links = directLiveLinks,
-                explicitVodChatId = currentVodChatId,
-                liveDvr = currentVodChatId != null,
-            )
-        }
-
-        // Last-resort fallback to streamapi.py if direct Twitch GQL/Usher returned nothing.
-        val response = runCatching {
-            app.get("https://pwn.sh/tools/streamapi.py?url=$data").parsed<ApiResponse>()
-        }.getOrNull() ?: return false
-        val liveLinks = response.urls?.map { (qualityName, streamUrl) ->
+        val pwnLinks = liveResponse?.urls?.map { (qualityName, streamUrl) ->
             val quality = getQualityFromName(qualityName.substringBefore("p"))
             newExtractorLink(
                 name,
@@ -3096,8 +3086,21 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             }
         }.orEmpty()
 
+        if (pwnLinks.isNotEmpty()) {
+            return emit(
+                links = pwnLinks,
+                explicitVodChatId = currentVodChatId,
+                liveDvr = currentVodChatId != null,
+            )
+        }
+
+        // Fallback to direct Twitch GQL + Usher when pwn.sh is unavailable or empty.
+        val (directLiveLinks, _) = runCatching {
+            fetchDirectTwitchLiveLinks(channelLogin)
+        }.getOrElse { emptyList<ExtractorLink>() to emptyMap() }
+
         return emit(
-            links = liveLinks,
+            links = directLiveLinks,
             explicitVodChatId = currentVodChatId,
             liveDvr = currentVodChatId != null,
         )
