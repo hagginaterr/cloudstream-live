@@ -182,20 +182,21 @@ object PlayerPipHelper {
                 Rational((it * ratioAccuracy).roundToInt(), ratioAccuracy)
             }
 
+        val autoPipAllowed = isPipDesired &&
+            activity.isPIPPossible() &&
+            !recloudstream.twitchlivefavorites.TwitchAudioOnlyService.isRunning
+        CommonActivity.isPipDesired = autoPipAllowed
+
         safe {
             activity.setPictureInPictureParams(
                 PictureInPictureParams.Builder()
                     .apply {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             setSeamlessResizeEnabled(true)
-                            setAutoEnterEnabled(isPipDesired && activity.isPIPPossible())
-                        } else {
-                            // We enter pip manually in onUserLeaveHint as the smooth transition
-                            // is not supported yet
-                            CommonActivity.isPipDesired = isPipDesired
+                            setAutoEnterEnabled(autoPipAllowed)
                         }
                     }
-                    .setAspectRatio(fixedRational)
+                    .setAspectRatio(fixedRational ?: Rational(16, 9))
                     .setActions(actions)
                     .build()
             )

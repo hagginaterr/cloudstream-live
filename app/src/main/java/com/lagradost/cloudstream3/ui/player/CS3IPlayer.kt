@@ -729,7 +729,7 @@ class CS3IPlayer : IPlayer {
         exoPlayer?.let { p ->
             p.trackSelectionParameters = p.trackSelectionParameters
                 .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
+                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, enabled)
                 .build()
         }
     }
