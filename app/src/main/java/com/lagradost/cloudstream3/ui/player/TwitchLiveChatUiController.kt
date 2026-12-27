@@ -542,14 +542,14 @@ internal class TwitchLiveChatUiController(
 
     private fun loadPhoneChatZoomFactor(): Float {
         return root.context
-            .getSharedPreferences("twitch_phone_chat_prefs", Context.MODE_PRIVATE)
+            .getSharedPreferences("twitch_phone_chat_prefs", android.content.Context.MODE_PRIVATE)
             .getFloat("chat_zoom_factor", 1.0f)
             .coerceIn(0.7f, 1.9f)
     }
 
     private fun savePhoneChatZoomFactor(factor: Float) {
         root.context
-            .getSharedPreferences("twitch_phone_chat_prefs", Context.MODE_PRIVATE)
+            .getSharedPreferences("twitch_phone_chat_prefs", android.content.Context.MODE_PRIVATE)
             .edit()
             .putFloat("chat_zoom_factor", factor.coerceIn(0.7f, 1.9f))
             .apply()
