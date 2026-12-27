@@ -325,7 +325,7 @@ internal class TwitchLiveChatUiController(
     }
     private fun chatBufferMaxMessages(): Int {
         val visible = maxVisibleMessages().coerceAtLeast(1)
-        val base = if (isTvDevice()) 220 else 180
+        val base = maxOf(visible, maxBufferedMessages())
         return (visible * 6).coerceIn(visible, base)
     }
 
