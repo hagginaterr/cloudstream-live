@@ -111,8 +111,10 @@ android {
         applicationId = "com.lagradost.cloudstream3"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = libs.versions.versionCode.get().toInt()
-        versionName = libs.versions.versionName.get()
+        versionCode = System.getenv("VERSION_CODE_OVERRIDE")?.toIntOrNull()
+            ?: libs.versions.versionCode.get().toInt()
+        versionName = System.getenv("VERSION_NAME_OVERRIDE")?.takeIf { it.isNotBlank() }
+            ?: libs.versions.versionName.get()
 
         manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
 

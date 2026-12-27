@@ -18,7 +18,7 @@ on:
       - built-in-twitch-provider
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: twizzle-apk-${{ github.ref }}
@@ -76,22 +76,39 @@ jobs:
           print(f"Generated {out}")
           PY
 
+      - name: Compute build version
+        id: build_version
+        run: |
+          BASE_VERSION="$(sed -n 's/^versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n1)"
+          if [ -z "$BASE_VERSION" ]; then
+            BASE_VERSION="4.7.0"
+          fi
+          BASE_CODE="$(sed -n 's/^versionCode[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n1)"
+          if [ -z "$BASE_CODE" ]; then
+            BASE_CODE="68"
+          fi
+          VERSION_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          VERSION_NAME="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Fast Kotlin and resource check
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'check' }}
         run: ./gradlew :app:processStableDebugResources :app:compileStableDebugKotlin --build-cache --no-daemon --stacktrace
 
       - name: Build stable debug APK
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk' }}
+        env:
+          VERSION_CODE_OVERRIDE: ${{ steps.build_version.outputs.version_code }}
+          VERSION_NAME_OVERRIDE: ${{ steps.build_version.outputs.version_name }}
         run: ./gradlew :app:assembleStableDebug --build-cache --no-daemon --stacktrace
 
       - name: Version and list APK outputs
         id: version_apk
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk' }}
         run: |
-          VERSION_NAME="$(sed -n 's/^versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n1)"
-          if [ -z "$VERSION_NAME" ]; then
-            VERSION_NAME="dev"
-          fi
+          VERSION_NAME="${{ steps.build_version.outputs.version_name }}"
           BUILD_DATE="$(date -u +%Y%m%d)"
           SHORT_SHA="${GITHUB_SHA::7}"
           SRC_APK="$(find app/build/outputs/apk/stable/debug -maxdepth 1 -type f -name '*.apk' | head -n1)"
@@ -119,3 +136,18 @@ jobs:
           path: ${{ steps.version_apk.outputs.apk_path || 'app/build/outputs/apk/stable/debug/*.apk' }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release for Obtainium
+        if: ${{ (github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'apk') && github.ref_name == 'built-in-twitch-provider' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.build_version.outputs.tag }}"
+          APK_PATH="${{ steps.version_apk.outputs.apk_path }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          gh release create "$TAG" "$APK_PATH" \
+            --target "${{ github.sha }}" \
+            --title "Twizzle ${TAG}" \
+            --notes "Automated build from \`${SHORT_SHA}\`: ${COMMIT_MSG}" \
+            --latest || gh release upload "$TAG" "$APK_PATH" --clobber
