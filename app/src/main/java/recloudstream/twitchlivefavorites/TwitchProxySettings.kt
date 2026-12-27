@@ -4,6 +4,16 @@ import android.content.Context
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.CloudStreamApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 data class TwitchProxyPreset(
     val id: String,
@@ -11,11 +21,20 @@ data class TwitchProxyPreset(
     val urlTemplate: String,
 )
 
+data class TwitchProxyTestResult(
+    val preset: TwitchProxyPreset,
+    val ok: Boolean,
+    val latencyMs: Long,
+    val detail: String,
+)
+
 object TwitchProxySettings {
     const val PREF_KEY_PRESET = "twitch_proxy_preset_key"
     const val PREF_KEY_CUSTOM_URL = "twitch_proxy_custom_url_key"
+    const val PREF_KEY_AUTO_DETECT = "twitch_proxy_auto_detect_key"
 
     const val PRESET_NONE = "none"
+    const val PRESET_NADEKO = "nadeko"
     const val PRESET_LUMINOUS_EU = "luminous_eu"
     const val PRESET_LUMINOUS_EU2 = "luminous_eu2"
     const val PRESET_LUMINOUS_AS = "luminous_as"
@@ -29,12 +48,30 @@ object TwitchProxySettings {
     const val PRESET_PERFPROD_LB_SA = "perfprod_lb_sa"
     const val PRESET_CUSTOM = "custom"
 
-    const val DEFAULT_PRESET = PRESET_LUMINOUS_EU
+    const val DEFAULT_PRESET = PRESET_NADEKO
+
+    private const val TWITCH_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+    private const val TEST_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private val probeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     val presets: List<TwitchProxyPreset> = listOf(
         TwitchProxyPreset(
+            id = PRESET_NADEKO,
+            label = "Nadeko (default)",
+            urlTemplate = "https://twitch.nadeko.net",
+        ),
+        TwitchProxyPreset(
             id = PRESET_LUMINOUS_EU,
-            label = "Luminous EU (default)",
+            label = "Luminous EU",
             urlTemplate = "https://eu.luminous.dev",
         ),
         TwitchProxyPreset(
@@ -132,49 +169,144 @@ object TwitchProxySettings {
             val custom = getCustomUrl(context)
             return if (custom.isNotBlank()) "Custom: $custom" else "Custom URL (not set)"
         }
-        return presets.firstOrNull { it.id == presetId }?.label ?: "Luminous EU (default)"
+        return presets.firstOrNull { it.id == presetId }?.label ?: "Nadeko (default)"
     }
 
-    /**
-     * Builds a PurpleTV/luminous-ttv style live playlist URL for [channelLogin].
-     * Supports either a base URL (e.g. `https://eu.luminous.dev`) or a full template
-     * containing `$channel`, `${channel}`, `{channel}`, or `[channel]`.
-     */
-    fun buildProxyPlaylistUrl(
-        channelLogin: String,
-        context: Context? = CloudStreamApp.context,
-    ): String? {
+    private fun buildUrlFromTemplate(rawTemplate: String, channelLogin: String): String? {
         val cleanLogin = channelLogin.trim().lowercase().filter { it.isLetterOrDigit() || it == '_' }
         if (cleanLogin.isBlank()) return null
 
-        val presetId = getSelectedPresetId(context)
-        if (presetId == PRESET_NONE) return null
-
-        val rawTemplate = when (presetId) {
-            PRESET_CUSTOM -> getCustomUrl(context)
-            else -> presets.firstOrNull { it.id == presetId }?.urlTemplate.orEmpty()
-        }.trim()
-
-        if (!rawTemplate.startsWith("http://", ignoreCase = true) &&
-            !rawTemplate.startsWith("https://", ignoreCase = true)
+        val trimmed = rawTemplate.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
         ) {
             return null
         }
 
-        val hasPlaceholder = rawTemplate.contains("\${channel}", ignoreCase = true) ||
-            rawTemplate.contains("\$channel", ignoreCase = true) ||
-            rawTemplate.contains("{channel}", ignoreCase = true) ||
-            rawTemplate.contains("[channel]", ignoreCase = true)
+        val hasPlaceholder = trimmed.contains("\${channel}", ignoreCase = true) ||
+            trimmed.contains("\$channel", ignoreCase = true) ||
+            trimmed.contains("{channel}", ignoreCase = true) ||
+            trimmed.contains("[channel]", ignoreCase = true)
 
         if (hasPlaceholder) {
-            return rawTemplate
+            return trimmed
                 .replace("\${channel}", cleanLogin, ignoreCase = true)
                 .replace("\$channel", cleanLogin, ignoreCase = true)
                 .replace("{channel}", cleanLogin, ignoreCase = true)
                 .replace("[channel]", cleanLogin, ignoreCase = true)
         }
 
-        val base = rawTemplate.trimEnd('/')
+        val base = trimmed.trimEnd('/')
         return "$base/live/$cleanLogin?allow_source=true&allow_audio_only=true&fast_bread=true"
+    }
+
+    /**
+     * Builds a PurpleTV/luminous-ttv style live playlist URL for [channelLogin].
+     * Supports either a base URL (e.g. `https://twitch.nadeko.net`) or a full template
+     * containing `$channel`, `${channel}`, `{channel}`, or `[channel]`.
+     */
+    fun buildProxyPlaylistUrl(
+        channelLogin: String,
+        context: Context? = CloudStreamApp.context,
+    ): String? {
+        val presetId = getSelectedPresetId(context)
+        if (presetId == PRESET_NONE) return null
+
+        val rawTemplate = when (presetId) {
+            PRESET_CUSTOM -> getCustomUrl(context)
+            else -> presets.firstOrNull { it.id == presetId }?.urlTemplate.orEmpty()
+        }
+
+        return buildUrlFromTemplate(rawTemplate, channelLogin)
+    }
+
+    private fun fetchAnyLiveChannelLogin(): String? {
+        return runCatching {
+            val payload = JSONObject()
+                .put("query", "{ streams(first: 1) { edges { node { broadcaster { login } } } } }")
+                .toString()
+            val req = Request.Builder()
+                .url("https://gql.twitch.tv/gql")
+                .addHeader("Client-Id", TWITCH_WEB_CLIENT_ID)
+                .addHeader("User-Agent", TEST_USER_AGENT)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                val edges = JSONObject(body)
+                    .optJSONObject("data")
+                    ?.optJSONObject("streams")
+                    ?.optJSONArray("edges")
+                edges?.optJSONObject(0)
+                    ?.optJSONObject("node")
+                    ?.optJSONObject("broadcaster")
+                    ?.optString("login")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Tests all built-in proxy presets (plus Custom URL if configured) concurrently
+     * against a currently live Twitch channel and returns results sorted with the
+     * fastest working proxy first.
+     */
+    suspend fun testAllPresets(
+        context: Context? = CloudStreamApp.context,
+    ): List<TwitchProxyTestResult> = coroutineScope {
+        val liveChannel = async(Dispatchers.IO) {
+            fetchAnyLiveChannelLogin() ?: "twitch"
+        }.await()
+
+        val customUrl = getCustomUrl(context)
+        val candidates = presets.mapNotNull { preset ->
+            when (preset.id) {
+                PRESET_NONE -> null
+                PRESET_CUSTOM -> if (customUrl.isNotBlank()) preset to customUrl else null
+                else -> preset to preset.urlTemplate
+            }
+        }
+
+        candidates.map { (preset, template) ->
+            async(Dispatchers.IO) {
+                val url = buildUrlFromTemplate(template, liveChannel)
+                    ?: return@async TwitchProxyTestResult(preset, false, Long.MAX_VALUE, "Invalid URL")
+
+                val startNs = System.nanoTime()
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .addHeader("User-Agent", TEST_USER_AGENT)
+                        .addHeader("Referer", "https://www.twitch.tv/")
+                        .build()
+                    probeClient.newCall(req).execute().use { resp ->
+                        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                        if (!resp.isSuccessful) {
+                            return@async TwitchProxyTestResult(
+                                preset,
+                                false,
+                                elapsedMs,
+                                "HTTP ${resp.code}",
+                            )
+                        }
+                        val body = resp.body?.string().orEmpty()
+                        if (body.contains("#EXTM3U", ignoreCase = true)) {
+                            TwitchProxyTestResult(preset, true, elapsedMs, "${elapsedMs} ms")
+                        } else {
+                            TwitchProxyTestResult(preset, false, elapsedMs, "Invalid playlist")
+                        }
+                    }
+                } catch (e: Exception) {
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val msg = e.message?.takeIf { it.isNotBlank() }?.take(32)
+                        ?: e::class.java.simpleName
+                    TwitchProxyTestResult(preset, false, elapsedMs, msg)
+                }
+            }
+        }.awaitAll().sortedWith(
+            compareByDescending<TwitchProxyTestResult> { it.ok }
+                .thenBy { it.latencyMs }
+        )
     }
 }

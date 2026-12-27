@@ -108,6 +108,12 @@
             android:title="Fallback proxy server" />
 
         <Preference
+            android:icon="@drawable/ic_baseline_autorenew_24"
+            android:key="twitch_proxy_auto_detect_key"
+            android:summary="Tests all proxies and selects the fastest working one"
+            android:title="Auto-detect fastest proxy" />
+
+        <Preference
             android:icon="@drawable/ic_baseline_edit_24"
             android:key="twitch_proxy_custom_url_key"
             android:summary="Base URL or template using $channel (PurpleTV format)"

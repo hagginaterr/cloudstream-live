@@ -330,6 +330,9 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
         val proxyPresetPref = findPreference<androidx.preference.Preference>(
             recloudstream.twitchlivefavorites.TwitchProxySettings.PREF_KEY_PRESET
         )
+        val proxyAutoDetectPref = findPreference<androidx.preference.Preference>(
+            recloudstream.twitchlivefavorites.TwitchProxySettings.PREF_KEY_AUTO_DETECT
+        )
         val proxyCustomPref = findPreference<androidx.preference.Preference>(
             recloudstream.twitchlivefavorites.TwitchProxySettings.PREF_KEY_CUSTOM_URL
         )
@@ -368,13 +371,68 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             true
         }
 
+        var isTestingProxies = false
+        proxyAutoDetectPref?.setOnPreferenceClickListener { pref ->
+            if (isTestingProxies) return@setOnPreferenceClickListener true
+            val act = activity ?: return@setOnPreferenceClickListener false
+            isTestingProxies = true
+            pref.isEnabled = false
+            pref.summary = "Testing all proxy servers…"
+
+            ioSafe {
+                val results = recloudstream.twitchlivefavorites.TwitchProxySettings.testAllPresets(act)
+                val winner = results.firstOrNull { it.ok }
+                if (winner != null) {
+                    recloudstream.twitchlivefavorites.TwitchProxySettings.setSelectedPresetId(
+                        winner.preset.id,
+                        act,
+                    )
+                }
+
+                act.runOnUiThread {
+                    isTestingProxies = false
+                    pref.isEnabled = true
+                    updateProxySummaries()
+                    pref.summary = if (winner != null) {
+                        "Fastest: ${winner.preset.label} (${winner.latencyMs} ms)"
+                    } else {
+                        "No working proxy found — tap to retry"
+                    }
+
+                    val report = buildString {
+                        if (winner != null) {
+                            appendLine("Selected: ${winner.preset.label} (${winner.latencyMs} ms)")
+                        } else {
+                            appendLine("No working proxy found.")
+                        }
+                        appendLine()
+                        results.forEach { r ->
+                            val cleanLabel = r.preset.label.removeSuffix(" (default)")
+                            val status = if (r.ok) "✓ ${r.detail}" else "✗ ${r.detail}"
+                            val marker = if (winner?.preset?.id == r.preset.id) "  ★" else ""
+                            appendLine("$cleanLabel — $status$marker")
+                        }
+                    }.trim()
+
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        androidx.appcompat.app.AlertDialog.Builder(act)
+                            .setTitle("Proxy Test Results")
+                            .setMessage(report)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+            }
+            true
+        }
+
         proxyCustomPref?.setOnPreferenceClickListener {
             val act = activity ?: return@setOnPreferenceClickListener false
             val currentUrl = recloudstream.twitchlivefavorites.TwitchProxySettings.getCustomUrl(act)
             val input = android.widget.EditText(act).apply {
                 setText(currentUrl)
                 setSelection(text.length)
-                hint = "https://eu.luminous.dev"
+                hint = "https://twitch.nadeko.net"
                 setSingleLine(true)
             }
             val pad = (20 * act.resources.displayMetrics.density).toInt()
@@ -384,7 +442,7 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             }
             androidx.appcompat.app.AlertDialog.Builder(act)
                 .setTitle("Custom Proxy URL")
-                .setMessage("Enter a base URL (e.g. https://eu.luminous.dev) or a PurpleTV template with \$channel.")
+                .setMessage("Enter a base URL (e.g. https://twitch.nadeko.net) or a PurpleTV template with \$channel.")
                 .setView(container)
                 .setPositiveButton("Save") { _, _ ->
                     recloudstream.twitchlivefavorites.TwitchProxySettings.setCustomUrl(
