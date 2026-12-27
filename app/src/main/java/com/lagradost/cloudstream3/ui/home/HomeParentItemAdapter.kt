@@ -127,11 +127,7 @@ open class ParentItemAdapter(
             ?.getOrNull(previousFocusedPosition)
             ?.let { TwitchLiveNowRowController.stableStreamKey(it) }
 
-        val displayItems = if (rowHasFocus && adapter != null) {
-            TwitchLiveNowRowController.orderedForFocusedRow(adapter.immutableCurrentList, newItems)
-        } else {
-            newItems
-        }
+        val displayItems = newItems
 
         liveNowRows[key] = LiveNowRowState(rowName, displayItems)
         liveNowRowBindings[key]?.get()?.homeChildMoreInfo?.text = rowName

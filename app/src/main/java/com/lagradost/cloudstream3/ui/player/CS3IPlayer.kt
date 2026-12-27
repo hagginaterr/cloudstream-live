@@ -1499,6 +1499,16 @@ class CS3IPlayer : IPlayer {
             return
         }
 
+        // Option A: On Android TV, use a single ExoPlayer for DVR/live streams to prevent
+        // dual-decoder startup lag and live<->VOD bouncing from drifting clocks.
+        if (usesTvPlaybackProfile()) {
+            releaseTwitchLivePlayer(
+                restoreDvrPlayback = true,
+                reason = "tv-single-player-mode",
+            )
+            return
+        }
+
         val url = twitchLiveAvUrl
         val context = twitchLivePlayerContext
         val main = exoPlayer
@@ -3264,7 +3274,7 @@ if (currentIsTwitchStream) {
             )
 
             twitchLivePlayerHandler.removeCallbacks(twitchLivePlayerMonitor)
-            if (twitchLiveAvUrl != null && currentIsTwitchLiveRewindSource) {
+            if (!usesTvPlaybackProfile() && twitchLiveAvUrl != null && currentIsTwitchLiveRewindSource) {
                 twitchLivePlayerHandler.post(twitchLivePlayerMonitor)
             }
         } catch (t: Throwable) {
