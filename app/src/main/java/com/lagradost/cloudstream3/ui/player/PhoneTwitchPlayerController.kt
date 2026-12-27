@@ -29,9 +29,10 @@ import recloudstream.twitchlivefavorites.TwitchAudioOnlyService
 
 /**
  * Manages the phone-mode Twitch player experience without touching Android TV:
- * - Portrait mode: 16:9 video on top, compact action bar (Audio-Only, Pop-out, Fullscreen),
- *   and the existing Twitch chat overlay docked below filling the rest of the screen.
- * - Landscape mode: fullscreen video, chat returns to its normal overlay container.
+ * - Portrait mode: 16:9 video on top with clean, non-cramped controls; compact action bar
+ *   (channel name, Audio-Only, Pop-out, Fullscreen); and the existing Twitch chat overlay
+ *   docked below filling the rest of the screen.
+ * - Landscape mode: fullscreen video, normal controls, chat returns to its overlay container.
  * - PiP mode: hides docked chat and action bar for clean floating video.
  * - Audio-only mode: disables video track rendering and runs TwitchAudioOnlyService so audio
  *   keeps playing when the screen is turned off.
@@ -44,6 +45,7 @@ class PhoneTwitchPlayerController(
     private val ensureChatVisibleInPortrait: () -> Unit,
 ) {
     private var initialized = false
+    private var currentlyPortraitDocked = false
     private var audioOnlyOverlay: FrameLayout? = null
     private var audioOnlyTitleText: TextView? = null
     private var bottomDock: LinearLayout? = null
@@ -57,12 +59,14 @@ class PhoneTwitchPlayerController(
 
     private fun isPhoneMode(): Boolean = !isLayout(TV or EMULATOR)
 
+    fun isPortraitDocked(): Boolean = initialized && currentlyPortraitDocked
+
     fun attach(activity: Activity?) {
         if (!isPhoneMode() || initialized) return
         val context = playerBackground.context
         initialized = true
 
-        // 1. Audio-only overlay sitting on top of the video area
+        // 1. Audio-only overlay sitting strictly on top of the video area
         val overlay = FrameLayout(context).apply {
             id = View.generateViewId()
             setBackgroundColor(Color.parseColor("#FF0E0E14"))
@@ -200,6 +204,17 @@ class PhoneTwitchPlayerController(
             ),
         )
 
+        val divider = View(context).apply {
+            setBackgroundColor(Color.parseColor("#FF26262C"))
+        }
+        dock.addView(
+            divider,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1.toPx,
+            ),
+        )
+
         val chatHost = FrameLayout(context).apply {
             id = View.generateViewId()
             setBackgroundColor(Color.parseColor("#FF0E0E10"))
@@ -298,6 +313,7 @@ class PhoneTwitchPlayerController(
         val dock = bottomDock ?: return
         val overlay = audioOnlyOverlay ?: return
         val usePortraitSplit = orientation == Configuration.ORIENTATION_PORTRAIT && !inPip
+        currentlyPortraitDocked = usePortraitSplit
 
         val set = ConstraintSet()
         set.clone(playerBackground)
@@ -317,14 +333,9 @@ class PhoneTwitchPlayerController(
             set.connect(dock.id, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
             set.constrainWidth(dock.id, ConstraintSet.MATCH_CONSTRAINT)
             set.constrainHeight(dock.id, ConstraintSet.MATCH_CONSTRAINT)
-
-            dock.isVisible = true
-            dockChatOverlay()
-            ensureChatVisibleInPortrait()
+            set.setVisibility(dock.id, View.VISIBLE)
         } else {
-            restoreChatOverlay()
-            dock.isGone = true
-
+            set.setVisibility(dock.id, View.GONE)
             set.setDimensionRatio(playerView.id, null)
             set.connect(playerView.id, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
             set.connect(playerView.id, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
@@ -341,35 +352,98 @@ class PhoneTwitchPlayerController(
         set.connect(overlay.id, ConstraintSet.END, playerView.id, ConstraintSet.END)
         set.constrainWidth(overlay.id, ConstraintSet.MATCH_CONSTRAINT)
         set.constrainHeight(overlay.id, ConstraintSet.MATCH_CONSTRAINT)
+        set.setVisibility(overlay.id, if (player.isAudioOnlyMode() && !inPip) View.VISIBLE else View.GONE)
 
         set.applyTo(playerBackground)
-        overlay.isVisible = player.isAudioOnlyMode() && !inPip
+
+        if (usePortraitSplit) {
+            dock.bringToFront()
+            ensureChatDocked(null)
+            ensureChatVisibleInPortrait()
+            applyPortraitControls(isPortrait = true)
+        } else {
+            restoreChatOverlay()
+            applyPortraitControls(isPortrait = false)
+        }
     }
 
-    private fun dockChatOverlay() {
+    /**
+     * Ensures the existing Twitch chat overlay fills 100% of the bottom dock in portrait mode,
+     * overriding any TV corner positioning.
+     */
+    fun ensureChatDocked(explicitChatView: View?) {
+        if (!currentlyPortraitDocked) return
         val host = chatDockHost ?: return
-        val chatView = dockedChatView
+        val chatView = explicitChatView
+            ?: dockedChatView
             ?: playerView.findViewById<View>(R.id.twitch_player_chat_overlay)
+            ?: playerBackground.findViewById<View>(R.id.twitch_player_chat_overlay)
             ?: return
-        if (chatView.parent === host) return
 
-        val parent = chatView.parent as? ViewGroup ?: return
-        if (originalChatParent == null) {
-            originalChatParent = parent
-            originalChatIndex = parent.indexOfChild(chatView)
-            originalChatLayoutParams = chatView.layoutParams
+        if (chatView.parent !== host) {
+            val parent = chatView.parent as? ViewGroup
+            if (parent != null) {
+                if (originalChatParent == null) {
+                    originalChatParent = parent
+                    originalChatIndex = parent.indexOfChild(chatView)
+                    originalChatLayoutParams = chatView.layoutParams
+                }
+                parent.removeView(chatView)
+            }
             dockedChatView = chatView
+            host.removeAllViews()
+            host.addView(
+                chatView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
         }
-        parent.removeView(chatView)
-        host.removeAllViews()
-        chatView.isVisible = true
-        host.addView(
-            chatView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
+
+        chatView.translationX = 0f
+        chatView.translationY = 0f
+        chatView.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
         )
+        chatView.setBackgroundColor(Color.parseColor("#FF0E0E10"))
+        chatView.isVisible = true
+        host.isVisible = true
+    }
+
+    /**
+     * Cleans up cramped TV-style controls inside the 16:9 portrait video box,
+     * restoring full defaults when rotating back to landscape.
+     */
+    fun applyPortraitControls(isPortrait: Boolean) {
+        val centerMenu = playerView.findViewById<View>(R.id.player_center_menu)
+        centerMenu?.apply {
+            scaleX = if (isPortrait) 0.72f else 1f
+            scaleY = if (isPortrait) 0.72f else 1f
+        }
+
+        val titleView = playerView.findViewById<TextView>(R.id.player_video_title)
+        titleView?.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPortrait) 13f else 16f)
+            maxLines = if (isPortrait) 1 else 2
+        }
+
+        val rezView = playerView.findViewById<View>(R.id.player_video_title_rez)
+        if (isPortrait) {
+            rezView?.isGone = true
+        } else {
+            rezView?.isVisible = true
+        }
+
+        // Hide redundant TV-only controls inside the video in portrait (chat is docked below,
+        // and the streamer name is right in the portrait action bar).
+        val chatButton = playerView.findViewById<View>(R.id.twitch_player_chat_button)
+        val streamerChip = playerView.findViewById<View>(R.id.twitch_player_streamer_chip)
+        if (isPortrait) {
+            chatButton?.isGone = true
+            streamerChip?.isGone = true
+        }
     }
 
     private fun restoreChatOverlay() {
@@ -386,6 +460,7 @@ class PhoneTwitchPlayerController(
 
     fun release() {
         if (!initialized) return
+        currentlyPortraitDocked = false
         TwitchAudioOnlyService.onTogglePlayPause = null
         TwitchAudioOnlyService.onStopAudioOnly = null
         if (player.isAudioOnlyMode()) {

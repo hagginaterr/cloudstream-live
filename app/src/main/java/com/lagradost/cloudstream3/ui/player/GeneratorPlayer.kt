@@ -1266,6 +1266,10 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun applyTwitchPlayerChatCorner(overlay: View) {
+        if (phoneTwitchPlayerController?.isPortraitDocked() == true) {
+            phoneTwitchPlayerController?.ensureChatDocked(overlay)
+            return
+        }
         val host = attachTwitchPlayerChatOverlayToHost(overlay) ?: return
 
         overlay.translationX = 0f
@@ -1694,10 +1698,12 @@ private fun renderTwitchPlayerChatMessages(
         overlay.isFocusableInTouchMode = true
 
         overlay.setOnClickListener {
+            if (phoneTwitchPlayerController?.isPortraitDocked() == true) return@setOnClickListener
             closeTwitchPlayerChatAndFocusButton()
         }
 
         overlay.setOnLongClickListener {
+            if (phoneTwitchPlayerController?.isPortraitDocked() == true) return@setOnLongClickListener false
             cycleTwitchPlayerChatCorner(focusOverlay = true)
             updateTwitchPlayerChatOverlay()
             true
@@ -1760,6 +1766,7 @@ private fun renderTwitchPlayerChatMessages(
         val button = root.findViewById<View>(R.id.twitch_player_chat_button) as? android.widget.ImageButton
             ?: return
         val overlayView = root.findViewById<View>(R.id.twitch_player_chat_overlay)
+            ?: binding?.playerBackground?.findViewById<View>(R.id.twitch_player_chat_overlay)
             ?: return
 
         configureTwitchPlayerChatButton(button)
@@ -1769,14 +1776,17 @@ private fun renderTwitchPlayerChatMessages(
         val hasChatTarget = target != null
         val wasOverlayVisible = overlayView.isVisible
 
-        if (hasChatTarget) {
-            ensurePhoneTwitchPlayerController()?.updateChannelLabel()
+        val phoneController = if (hasChatTarget) {
+            ensurePhoneTwitchPlayerController()?.also { it.updateChannelLabel() }
+        } else {
+            phoneTwitchPlayerController
         }
+        val isPortraitDocked = phoneController?.isPortraitDocked() == true
 
-        button.isVisible = hasChatTarget
-        button.isEnabled = hasChatTarget
-        button.isClickable = hasChatTarget
-        button.isFocusable = hasChatTarget
+        button.isVisible = hasChatTarget && !isPortraitDocked
+        button.isEnabled = hasChatTarget && !isPortraitDocked
+        button.isClickable = hasChatTarget && !isPortraitDocked
+        button.isFocusable = hasChatTarget && !isPortraitDocked
         button.setImageResource(R.drawable.ic_twitch_player_chat)
         button.contentDescription = if (twitchPlayerChatVisible) {
             "Hide Twitch chat"
@@ -1784,7 +1794,13 @@ private fun renderTwitchPlayerChatMessages(
             "Show Twitch chat"
         }
 
-        overlayView.isVisible = hasChatTarget && twitchPlayerChatVisible
+        if (isPortraitDocked) {
+            twitchPlayerChatVisible = true
+            phoneController?.ensureChatDocked(overlayView)
+            phoneController?.applyPortraitControls(isPortrait = true)
+        }
+
+        overlayView.isVisible = hasChatTarget && (twitchPlayerChatVisible || isPortraitDocked)
 
         if (!hasChatTarget) {
             twitchPlayerChatVisible = false

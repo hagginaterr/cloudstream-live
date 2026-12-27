@@ -687,6 +687,58 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             configureTwitchTvHomeRows(homeMasterRecycler, root)
             startTwitchLiveNowLifecycleRefresh()
 
+            if (isLayout(PHONE)) {
+                homeMasterRecycler.clipToPadding = false
+                androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(homeMasterRecycler) { view, insets ->
+                    val topInset = insets.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.statusBars()
+                    ).top
+                    view.setPadding(
+                        view.paddingLeft,
+                        topInset + 8,
+                        view.paddingRight,
+                        view.paddingBottom,
+                    )
+                    insets
+                }
+                androidx.core.view.ViewCompat.requestApplyInsets(homeMasterRecycler)
+
+                var pullStartY = 0f
+                var isPullTracking = false
+                var lastPullRefreshAt = 0L
+                val pullThresholdPx = 88f * resources.displayMetrics.density
+                homeMasterRecycler.setOnTouchListener { recycler, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            pullStartY = event.rawY
+                            isPullTracking = !recycler.canScrollVertically(-1)
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            if (!isPullTracking && !recycler.canScrollVertically(-1)) {
+                                pullStartY = event.rawY
+                                isPullTracking = true
+                            }
+                            val deltaY = event.rawY - pullStartY
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (isPullTracking && deltaY > pullThresholdPx &&
+                                !recycler.canScrollVertically(-1) &&
+                                now - lastPullRefreshAt > 1500L
+                            ) {
+                                lastPullRefreshAt = now
+                                isPullTracking = false
+                                refreshTwitchLiveNowRow()
+                                showToast("Refreshing live streams...", Toast.LENGTH_SHORT)
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL -> {
+                            isPullTracking = false
+                        }
+                    }
+                    false
+                }
+            }
+
             homeApiFab.isVisible = isLayout(PHONE)
 
             homePreviewReloadProvider.setOnClickListener {
