@@ -137,7 +137,7 @@ internal class TwitchLiveChatUiController(
         button.isVisible = controlsVisible && available && !portraitDocked
         button.isEnabled = available && !portraitDocked
         button.isFocusable = available && !portraitDocked
-        if (portraitDocked && available) {
+        if (portraitDocked && available && (activeTarget != target || (liveChat == null && vodChatJob == null))) {
             showOverlay(target)
         }
         button.setOnClickListener {
@@ -222,6 +222,11 @@ internal class TwitchLiveChatUiController(
         val overlay = ensureOverlay() ?: return
         overlay.isVisible = true
         overlay.bringToFront()
+        if (activeTarget == target && (liveChat != null || vodChatJob != null)) {
+            if (latestMessages.isNotEmpty() || liveStartupHistoryJob?.isActive == true) {
+                return
+            }
+        }
         latestMessages = emptyList()
         liveReplaySeedMessages = emptyList()
         liveIrcMessages = emptyList()
@@ -348,44 +353,45 @@ internal class TwitchLiveChatUiController(
         liveStartupHistoryJob = scope.launch {
             val seedTarget = target
             val requested = liveStartupBackfillSize()
-            val vodMessages = target.vodId?.let { vodId ->
-                val positionMs = currentVodContentPositionMs()
-                runCatching {
-                    TwitchVodChat.fetchAt(vodId, positionMs, requested, target.channel)
-                }.getOrDefault(emptyList())
-            }.orEmpty()
 
-            val seedMessages = if (vodMessages.size >= requested / 2 && vodMessages.size >= 15) {
-                vodMessages
-            } else {
-                val recent = target.channel?.takeIf { it.isNotBlank() }?.let { channel ->
-                    runCatching {
-                        recloudstream.twitchlivefavorites.TwitchHistoricalChat.fetchRecent(
-                            channel,
-                            requested,
-                        )
-                    }.getOrDefault(emptyList())
-                }.orEmpty().map { msg ->
-                    TwitchLiveChat.LiveMessage(
-                        id = msg.id,
-                        displayName = msg.displayName,
-                        color = msg.color,
-                        timestampMs = msg.timestampMs,
-                        timestampLabel = msg.timestampLabel,
-                        text = msg.text,
-                        badges = msg.badges,
+            val recent = target.channel?.takeIf { it.isNotBlank() }?.let { channel ->
+                runCatching {
+                    recloudstream.twitchlivefavorites.TwitchHistoricalChat.fetchRecent(
+                        channel,
+                        requested,
                     )
-                }
-                if (recent.isEmpty()) {
-                    vodMessages
-                } else {
-                    val vodIds = vodMessages.mapTo(mutableSetOf()) { it.id }
-                    val merged = recent.filter { it.id !in vodIds } + vodMessages
-                    merged.sortedBy { it.timestampMs }
-                }
+                }.getOrDefault(emptyList())
+            }.orEmpty().map { msg ->
+                TwitchLiveChat.LiveMessage(
+                    id = msg.id,
+                    displayName = msg.displayName,
+                    color = msg.color,
+                    timestampMs = msg.timestampMs,
+                    timestampLabel = msg.timestampLabel,
+                    text = msg.text,
+                    badges = msg.badges,
+                )
             }
 
-            if (activeTarget != seedTarget || seedMessages.isEmpty()) return@launch
+            val seedMessages = if (recent.isNotEmpty()) {
+                recent
+            } else {
+                target.vodId?.let { vodId ->
+                    val positionMs = currentVodContentPositionMs()
+                    runCatching {
+                        TwitchVodChat.fetchAt(vodId, positionMs, requested, target.channel)
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+
+            if (activeTarget != seedTarget) return@launch
+            if (seedMessages.isEmpty()) {
+                if (latestMessages.isEmpty()) {
+                    statusText = "Waiting for chat messages..."
+                    renderRespectingSlowMode(force = true)
+                }
+                return@launch
+            }
             liveReplaySeedMessages = seedMessages.takeLast(requested)
             latestMessages = combinedLiveMessages()
             if (latestMessages.isNotEmpty()) {
