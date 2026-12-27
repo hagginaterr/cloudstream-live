@@ -436,7 +436,20 @@ fun isSyncOnStartupEnabled(): Boolean {
         )
     }
 
-            private suspend fun refreshAccessToken(refreshToken: String): String? {
+    private fun isPermanentRefreshFailure(error: Throwable): Boolean {
+        val message = error.message?.lowercase().orEmpty()
+        return message.contains("invalid_grant") ||
+            message.contains("invalid refresh token") ||
+            message.contains("invalid_token") ||
+            message.contains("invalid client") ||
+            message.contains("unauthorized") ||
+            message.contains("(400)") ||
+            message.contains("(401)") ||
+            message.contains("status=400") ||
+            message.contains("status=401")
+    }
+
+    private suspend fun refreshAccessToken(refreshToken: String): String? {
         val clientId = TwitchCredentials.CLIENT_ID.trim()
         if (clientId.isBlank() || refreshToken.isBlank()) return null
         return runCatching {
@@ -451,14 +464,22 @@ fun isSyncOnStartupEnabled(): Boolean {
             ).parsed<TwitchTokenResponse>()
             val accessToken = token.access_token.trim()
             if (accessToken.isBlank()) {
-                throw IllegalStateException("Twitch returned an empty refreshed access token.")
+                val detail = token.error
+                    .ifBlank { token.message }
+                    .ifBlank { token.error_description }
+                    .ifBlank { "empty refreshed access token" }
+                throw IllegalStateException("Twitch token refresh failed (status=${token.status}): $detail")
             }
             saveToken(token)
             accessToken
         }.onFailure { error ->
             logError(error)
-            removeKey(ACCESS_TOKEN_KEY)
-            removeKey(EXPIRES_AT_KEY)
+            if (isPermanentRefreshFailure(error)) {
+                removeKey(ACCESS_TOKEN_KEY)
+                removeKey(EXPIRES_AT_KEY)
+                removeKey(REFRESH_TOKEN_KEY)
+                TwitchAccountRestoreStore.clear()
+            }
         }.getOrNull()
     }
 
