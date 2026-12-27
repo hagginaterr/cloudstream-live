@@ -36,6 +36,10 @@ import com.lagradost.cloudstream3.utils.UIHelper.isBottomLayout
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
 import android.widget.TextView
 import com.lagradost.cloudstream3.databinding.HomeResultGridTvBinding
+import com.lagradost.cloudstream3.databinding.HomeResultLivePhoneBinding
+import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_SHOW_METADATA
+import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
+import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import java.util.Locale
 import com.lagradost.cloudstream3.utils.TvPerformanceProfileManager
 import recloudstream.twitchlivefavorites.TwitchHomeRefreshFocus
@@ -228,6 +232,7 @@ open class HomeChildItemAdapter(
         diffCallback = TwitchLiveNowRowController.streamDiffCallback,
     ) {
     var hasNext: Boolean = false
+    var useVerticalPhoneLiveLayout: Boolean = false
     var isHorizontal: Boolean = false
         set(value) {
             field = value
@@ -257,6 +262,8 @@ open class HomeChildItemAdapter(
     override fun onCreateContent(parent: ViewGroup): ViewHolderState<Boolean> {
         val inflater = LayoutInflater.from(parent.context)
         val binding = when {
+            useVerticalPhoneLiveLayout && isLayout(PHONE) ->
+                HomeResultLivePhoneBinding.inflate(inflater, parent, false)
             isLayout(TV) -> HomeResultGridTvBinding.inflate(inflater, parent, false)
             parent.context.isBottomLayout() -> HomeResultGridExpandedBinding.inflate(
                 inflater,
@@ -681,11 +688,54 @@ minPosterSize = (114.toPx.toFloat() * mul).toInt()
                 binding.backgroundCard.nextFocusLeftId = leftTarget
             }
         }
-    }    override fun onBindContent(
+    }
+
+    private fun bindPhoneLiveCard(
+        binding: HomeResultLivePhoneBinding,
+        item: SearchResponse,
+        position: Int,
+    ) {
+        val metadata = item.toTwitchTvMetadata()
+        binding.streamerText.setVisibleTvText(metadata.streamer ?: metadata.title)
+        binding.imageText.setVisibleTvText(
+            if (metadata.streamer != null) metadata.title else null
+        )
+        binding.categoryText.setVisibleTvText(metadata.category)
+
+        val compactViewers = metadata.viewers
+            ?.replace(Regex("\\s*viewers?$", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            .orEmpty()
+        if (compactViewers.isBlank()) {
+            binding.viewerCountBadge.visibility = View.GONE
+        } else {
+            binding.viewerCountBadge.visibility = View.VISIBLE
+            binding.viewerCountText.text = compactViewers
+        }
+
+        binding.imageView.loadImage(item.posterUrl, item.posterHeaders)
+
+        binding.root.setOnClickListener { view ->
+            clickCallback(SearchClickCallback(SEARCH_ACTION_LOAD, view, position, item))
+        }
+        binding.root.setOnLongClickListener { view ->
+            clickCallback(SearchClickCallback(SEARCH_ACTION_SHOW_METADATA, view, position, item))
+            true
+        }
+    }
+
+    override fun onBindContent(
         holder: ViewHolderState<Boolean>,
         item: SearchResponse,
         position: Int
     ) {
+        val phoneBinding = holder.view as? HomeResultLivePhoneBinding
+        if (phoneBinding != null) {
+            bindPhoneLiveCard(phoneBinding, item, position)
+            holder.itemView.tag = position
+            return
+        }
+
         applyBinding(holder, position == 0)
 
         SearchResultBuilder.bind(

@@ -210,16 +210,20 @@ override fun onUpdateContent(
 
         val displayItem = liveNowDisplayItem(item)
         val info = displayItem.list
+        val isPhoneVerticalLiveRow = isLayout(PHONE) && TwitchLiveNowRowController.isLiveNowRowName(info.name)
         binding.apply {
             val currentAdapter = homeChildRecyclerview.adapter as? HomeChildItemAdapter
-            if (currentAdapter == null) {
-                homeChildRecyclerview.setRecycledViewPool(HomeChildItemAdapter.sharedPoolFor(homeChildRecyclerview.context))
+            if (currentAdapter == null || currentAdapter.useVerticalPhoneLiveLayout != isPhoneVerticalLiveRow) {
+                if (!isPhoneVerticalLiveRow) {
+                    homeChildRecyclerview.setRecycledViewPool(HomeChildItemAdapter.sharedPoolFor(homeChildRecyclerview.context))
+                }
                 homeChildRecyclerview.adapter = HomeChildItemAdapter(
                     id = id + position + 100,
                     clickCallback = clickCallback,
                     nextFocusUp = homeChildRecyclerview.nextFocusUpId,
                     nextFocusDown = homeChildRecyclerview.nextFocusDownId,
                 ).apply {
+                    useVerticalPhoneLiveLayout = isPhoneVerticalLiveRow
                     isHorizontal = info.isHorizontalImages
                     hasNext = displayItem.hasNext
                     submitList(info.list)
@@ -245,11 +249,21 @@ override fun onUpdateContent(
                 homeChildRecyclerview.adapter as? HomeChildItemAdapter,
             )
 
-            homeChildRecyclerview.setLinearListLayout(
-                isHorizontal = true,
-                nextLeft = startFocus,
-                nextRight = endFocus,
-            )
+            if (isPhoneVerticalLiveRow) {
+                homeChildRecyclerview.layoutManager =
+                    androidx.recyclerview.widget.LinearLayoutManager(
+                        homeChildRecyclerview.context,
+                        RecyclerView.VERTICAL,
+                        false,
+                    )
+                homeChildRecyclerview.isNestedScrollingEnabled = false
+            } else {
+                homeChildRecyclerview.setLinearListLayout(
+                    isHorizontal = true,
+                    nextLeft = startFocus,
+                    nextRight = endFocus,
+                )
+            }
             // TwitchTvFocusReapplyAfterLinearLayout
             configureTwitchTvRow(binding)
 

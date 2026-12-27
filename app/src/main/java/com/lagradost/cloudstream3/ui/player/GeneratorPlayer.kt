@@ -1727,6 +1727,34 @@ private fun renderTwitchPlayerChatMessages(
         }
     }
 
+    private var phoneTwitchPlayerController: PhoneTwitchPlayerController? = null
+
+    private fun ensurePhoneTwitchPlayerController(): PhoneTwitchPlayerController? {
+        if (isLayout(TV or EMULATOR)) return null
+        val bg = binding?.playerBackground ?: return null
+        val pv = binding?.playerView ?: return null
+        val controller = phoneTwitchPlayerController ?: PhoneTwitchPlayerController(
+            playerBackground = bg,
+            playerView = pv,
+            player = player,
+            getChannelLabel = {
+                currentTwitchStreamerOverlay()?.displayName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: currentTwitchPlayerChatTarget()?.login
+                    ?: currentMeta?.let { (it as? ResultEpisode)?.name }
+                    ?: "Twitch"
+            },
+            ensureChatVisibleInPortrait = {
+                if (!twitchPlayerChatVisible && currentTwitchPlayerChatTarget() != null) {
+                    twitchPlayerChatVisible = true
+                    updateTwitchPlayerChatOverlay()
+                }
+            },
+        ).also { phoneTwitchPlayerController = it }
+        controller.attach(activity)
+        return controller
+    }
+
     private fun updateTwitchPlayerChatOverlay() {
         val root = playerBinding?.root ?: return
         val button = root.findViewById<View>(R.id.twitch_player_chat_button) as? android.widget.ImageButton
@@ -1740,6 +1768,10 @@ private fun renderTwitchPlayerChatMessages(
         val target = currentTwitchPlayerChatTarget()
         val hasChatTarget = target != null
         val wasOverlayVisible = overlayView.isVisible
+
+        if (hasChatTarget) {
+            ensurePhoneTwitchPlayerController()?.updateChannelLabel()
+        }
 
         button.isVisible = hasChatTarget
         button.isEnabled = hasChatTarget
@@ -2919,7 +2951,22 @@ override fun showMirrorsDialogue() {
         loadLink(links[newIndex], true)
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+            activity?.isInPictureInPictureMode == true
+        phoneTwitchPlayerController?.applyLayout(newConfig.orientation, inPip)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        val orientation = resources.configuration.orientation
+        phoneTwitchPlayerController?.applyLayout(orientation, isInPictureInPictureMode)
+    }
+
     override fun onDestroy() {
+        phoneTwitchPlayerController?.release()
+        phoneTwitchPlayerController = null
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
         super.onDestroy()

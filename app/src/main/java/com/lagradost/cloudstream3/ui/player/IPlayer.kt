@@ -226,6 +226,8 @@ interface IPlayer {
     fun isTwitchVodStream(): Boolean = false
     fun getTwitchVodId(): String? = null
     fun getTwitchVodContentPositionMs(): Long? = getPosition()
+    fun setAudioOnlyMode(enabled: Boolean) = Unit
+    fun isAudioOnlyMode(): Boolean = false
     fun getIsPlaying(): Boolean
     /** Current player duration in milliseconds */
     fun getDuration(): Long?

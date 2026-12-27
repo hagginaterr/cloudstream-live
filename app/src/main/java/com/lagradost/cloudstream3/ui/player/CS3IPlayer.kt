@@ -721,10 +721,25 @@ class CS3IPlayer : IPlayer {
         //simpleCache = null
     }
 
+    private var audioOnlyModeEnabled: Boolean = false
+
+    override fun setAudioOnlyMode(enabled: Boolean) {
+        audioOnlyModeEnabled = enabled
+        isAudioOnlyBackground = enabled
+        exoPlayer?.let { p ->
+            p.trackSelectionParameters = p.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
+                .build()
+        }
+    }
+
+    override fun isAudioOnlyMode(): Boolean = audioOnlyModeEnabled
+
     override fun onStop() {
         Log.i(TAG, "onStop")
         saveData()
-        if (!isAudioOnlyBackground) {
+        if (!isAudioOnlyBackground && !audioOnlyModeEnabled) {
             handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
             if (usesTvPlaybackProfile()) {
                 releasePlayer(saveTime = false)
@@ -735,19 +750,21 @@ class CS3IPlayer : IPlayer {
     override fun onPause() {
         Log.i(TAG, "onPause")
         saveData()
-        if (!isAudioOnlyBackground) {
+        if (!isAudioOnlyBackground && !audioOnlyModeEnabled) {
             handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
         }
         //releasePlayer()
     }
 
     override fun onResume(context: Context) {
-        isAudioOnlyBackground = false
+        isAudioOnlyBackground = audioOnlyModeEnabled
         if (exoPlayer == null)
             reloadPlayer(context)
     }
 
     override fun release() {
+        audioOnlyModeEnabled = false
+        isAudioOnlyBackground = false
         pendingPreview = null
         imageGenerator.release()
         releasePlayer()
