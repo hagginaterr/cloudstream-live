@@ -358,12 +358,14 @@ internal class TwitchLiveChatUiController(
             val seedMessages = if (vodMessages.size >= requested / 2 && vodMessages.size >= 15) {
                 vodMessages
             } else {
-                val recent = runCatching {
-                    recloudstream.twitchlivefavorites.TwitchHistoricalChat.fetchRecent(
-                        target.channel,
-                        requested,
-                    )
-                }.getOrDefault(emptyList()).map { msg ->
+                val recent = target.channel?.takeIf { it.isNotBlank() }?.let { channel ->
+                    runCatching {
+                        recloudstream.twitchlivefavorites.TwitchHistoricalChat.fetchRecent(
+                            channel,
+                            requested,
+                        )
+                    }.getOrDefault(emptyList())
+                }.orEmpty().map { msg ->
                     TwitchLiveChat.LiveMessage(
                         id = msg.id,
                         displayName = msg.displayName,
