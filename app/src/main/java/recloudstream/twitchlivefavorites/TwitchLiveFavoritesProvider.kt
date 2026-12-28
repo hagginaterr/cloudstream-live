@@ -1,5 +1,7 @@
 package recloudstream.twitchlivefavorites
 import com.fasterxml.jackson.annotation.JsonProperty
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -3287,11 +3289,11 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 AdPlaylistFilter.readAndFilter(uri, java.io.ByteArrayInputStream(originalBytes))
             }.getOrNull() ?: originalBytes
 
-            val mediaType = body.contentType() ?: okhttp3.MediaType.get("application/vnd.apple.mpegurl")
+            val mediaType = body.contentType() ?: "application/vnd.apple.mpegurl".toMediaType()
             response.newBuilder()
                 .removeHeader("Content-Length")
                 .removeHeader("Content-Encoding")
-                .body(okhttp3.ResponseBody.create(mediaType, filteredBytes))
+                .body(filteredBytes.toResponseBody(mediaType))
                 .build()
         }
     }
