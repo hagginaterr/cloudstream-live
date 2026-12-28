@@ -484,7 +484,12 @@ private fun fetchFfzGlobal(): Map<String, EmoteDefinition> = parseFfzSets(getJso
         for (index in 0 until files.length()) {
             files.optJSONObject(index)?.optString("name")?.takeIf { it.isNotBlank() }?.let(fileNames::add)
         }
-        val selected = listOf("2x.webp", "3x.webp", "1x.webp", "4x.webp")
+        val preferred = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            listOf("2x.gif", "1x.gif", "3x.gif", "4x.gif", "2x.webp", "3x.webp", "1x.webp", "4x.webp")
+        } else {
+            listOf("2x.webp", "3x.webp", "1x.webp", "4x.webp")
+        }
+        val selected = preferred
             .firstOrNull { fileNames.contains(it) }
             ?: fileNames.firstOrNull()
             ?: return null

@@ -608,6 +608,20 @@ internal object TwitchChatMessageRows {
         private val host: TextView,
         private val animatedDrawable: Drawable,
     ) : DynamicDrawableSpan(DynamicDrawableSpan.ALIGN_BOTTOM), Drawable.Callback {
+        private var tickRunning = false
+        private val redrawTick = object : Runnable {
+            override fun run() {
+                if (!tickRunning || !host.isAttachedToWindow) {
+                    tickRunning = false
+                    return
+                }
+                if (host.isShown) {
+                    host.invalidate()
+                }
+                host.postDelayed(this, 50L)
+            }
+        }
+
         private val attachListener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 startAnimation()
@@ -635,10 +649,16 @@ internal object TwitchChatMessageRows {
             if (!animatable.isRunning) {
                 runCatching { animatable.start() }
             }
-            host.postInvalidateOnAnimation()
+            if (!tickRunning) {
+                tickRunning = true
+                host.postDelayed(redrawTick, 50L)
+            }
+            host.invalidate()
         }
 
         private fun stopAnimation() {
+            tickRunning = false
+            host.removeCallbacks(redrawTick)
             val animatable = animatedDrawable as? Animatable
             if (animatable != null && animatable.isRunning) {
                 runCatching { animatable.stop() }
@@ -649,7 +669,7 @@ internal object TwitchChatMessageRows {
 
         override fun invalidateDrawable(who: Drawable) {
             if (host.isAttachedToWindow) {
-                host.postInvalidateOnAnimation()
+                host.invalidate()
             }
         }
 
