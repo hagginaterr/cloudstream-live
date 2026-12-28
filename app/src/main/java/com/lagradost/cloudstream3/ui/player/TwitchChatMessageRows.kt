@@ -435,6 +435,17 @@ internal object TwitchChatMessageRows {
                     decoder.setTargetSize(targetWidthPx, targetHeightPx)
                 }
             }.getOrNull()
+        } else if (isGifBytes(bytes)) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size)?.let { movie ->
+                    if (movie.duration() > 0 && movie.width() > 0 && movie.height() > 0) {
+                        MovieGifDrawable(movie)
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
         } else {
             null
         }
@@ -449,6 +460,16 @@ internal object TwitchChatMessageRows {
             prepareAnimatedDrawable(it)
         }
         return drawable
+    }
+
+    private fun isGifBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 6) return false
+        return bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == '8'.code.toByte() &&
+            (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+            bytes[5] == 'a'.code.toByte()
     }
 
     private fun setBoundsPreservingAspectRatio(
@@ -489,9 +510,6 @@ internal object TwitchChatMessageRows {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && drawable is AnimatedImageDrawable) {
             drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
         }
-        if (drawable is Animatable && !drawable.isRunning) {
-            runCatching { drawable.start() }
-        }
     }
 
     private fun candidateImageUrls(url: String): List<String> {
@@ -528,15 +546,102 @@ internal object TwitchChatMessageRows {
         return candidates.toList()
     }
 
+    @Suppress("DEPRECATION")
+    private class MovieGifDrawable(
+        private val movie: android.graphics.Movie,
+    ) : Drawable(), Animatable {
+        private var running = false
+        private var startTimeMs = 0L
+        private val durationMs = movie.duration().coerceAtLeast(100)
+        private val tick = object : Runnable {
+            override fun run() {
+                if (!running) return
+                invalidateSelf()
+                scheduleSelf(this, SystemClock.uptimeMillis() + 33L)
+            }
+        }
+
+        override fun getIntrinsicWidth(): Int = movie.width()
+        override fun getIntrinsicHeight(): Int = movie.height()
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            val now = SystemClock.uptimeMillis()
+            if (startTimeMs == 0L) startTimeMs = now
+            val relTime = ((now - startTimeMs) % durationMs).toInt()
+            movie.setTime(relTime)
+
+            val bounds = this.bounds
+            val mw = movie.width().coerceAtLeast(1)
+            val mh = movie.height().coerceAtLeast(1)
+            val sx = bounds.width().toFloat() / mw.toFloat()
+            val sy = bounds.height().toFloat() / mh.toFloat()
+            canvas.save()
+            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            canvas.scale(sx, sy)
+            movie.draw(canvas, 0f, 0f)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) = Unit
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+
+        override fun start() {
+            if (running) return
+            running = true
+            startTimeMs = SystemClock.uptimeMillis()
+            scheduleSelf(tick, startTimeMs + 33L)
+            invalidateSelf()
+        }
+
+        override fun stop() {
+            running = false
+            unscheduleSelf(tick)
+        }
+
+        override fun isRunning(): Boolean = running
+    }
+
     private class AnimatedInlineImageSpan(
         private val host: TextView,
         private val animatedDrawable: Drawable,
     ) : DynamicDrawableSpan(DynamicDrawableSpan.ALIGN_BOTTOM), Drawable.Callback {
+        private val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                startAnimation()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                stopAnimation()
+            }
+        }
+
         init {
             animatedDrawable.callback = this
-            val animatable = animatedDrawable as? Animatable
-            if (animatable != null && !animatable.isRunning) {
+            host.addOnAttachStateChangeListener(attachListener)
+            if (host.isAttachedToWindow) {
+                startAnimation()
+            }
+        }
+
+        private fun startAnimation() {
+            animatedDrawable.callback = this
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && animatedDrawable is AnimatedImageDrawable) {
+                animatedDrawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            }
+            val animatable = animatedDrawable as? Animatable ?: return
+            if (!animatable.isRunning) {
                 runCatching { animatable.start() }
+            }
+            host.postInvalidateOnAnimation()
+        }
+
+        private fun stopAnimation() {
+            val animatable = animatedDrawable as? Animatable
+            if (animatable != null && animatable.isRunning) {
+                runCatching { animatable.stop() }
             }
         }
 
