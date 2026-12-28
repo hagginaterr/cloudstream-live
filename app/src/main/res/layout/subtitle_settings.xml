@@ -38,7 +38,7 @@
                     android:layout_height="match_parent"
                     android:contentDescription="@string/preview_background_img_des"
                     android:scaleType="centerCrop"
-                    android:src="@drawable/subtitles_preview_background" />
+                    android:src="@android:color/black" />
 
                 <androidx.media3.ui.SubtitleView
                     android:id="@+id/subtitle_text"

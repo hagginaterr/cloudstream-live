@@ -118,6 +118,14 @@ android {
 
         manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
 
+        ndk {
+            // Keep both 64-bit and 32-bit ARM for phones, TCL R646 Google TV, and Fire TV Stick 4K.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+        androidResources {
+            localeFilters += listOf("en")
+        }
+
         // Reads local.properties
         val localProperties = gradleLocalProperties(rootDir, project.providers)
 
@@ -256,8 +264,7 @@ dependencies {
     implementation(libs.bundles.media3)
     implementation(libs.video)
 
-    // FFmpeg Decoding
-    implementation(libs.bundles.nextlib)
+    // FFmpeg Decoding (removed for Twitch-only build; hardware Media3 decoding is used)
 
     // Anime-db for filler
     implementation(libs.anime.db)
@@ -289,8 +296,7 @@ dependencies {
     // Deprecated; will be removed once extensions have time to migrate from using it
     implementation("me.xdrop:fuzzywuzzy:1.4.0")
 
-    // Torrent Support
-    implementation(libs.torrentserver)
+    // Torrent Support (removed for Twitch-only build)
 
     // Downloading & Networking
     implementation(libs.work.runtime.ktx)
