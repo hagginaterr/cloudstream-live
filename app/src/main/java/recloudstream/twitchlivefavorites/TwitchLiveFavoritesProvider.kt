@@ -3249,5 +3249,51 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             sourceMethod = "Direct Twitch",
         )
     }
+
+    override fun getVideoInterceptor(extractorLink: ExtractorLink): okhttp3.Interceptor? {
+        if (!TwitchProxySettings.isAdPlaylistFilterEnabled()) return null
+        if (extractorLink.type != ExtractorLinkType.M3U8) return null
+
+        val meta = extractorLink.extractorData.orEmpty()
+        val isClip = meta.contains("cs_twitch_clip=1", ignoreCase = true)
+        val isCompletedVod = meta.contains("cs_twitch_vod_id=", ignoreCase = true) &&
+            !meta.contains("cs_twitch_live_dvr=1", ignoreCase = true)
+        if (isClip || isCompletedVod) return null
+
+        AdPlaylistFilter.setEnabled(true)
+
+        return okhttp3.Interceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (!response.isSuccessful) return@Interceptor response
+            val body = response.body ?: return@Interceptor response
+            if (!TwitchProxySettings.isAdPlaylistFilterEnabled()) {
+                AdPlaylistFilter.setEnabled(false)
+                return@Interceptor response
+            }
+            AdPlaylistFilter.setEnabled(true)
+
+            val uri = runCatching {
+                android.net.Uri.parse(response.request.url.toString())
+            }.getOrNull() ?: return@Interceptor response
+
+            if (!AdPlaylistFilter.shouldFilter(uri)) {
+                return@Interceptor response
+            }
+
+            val originalBytes = runCatching { body.bytes() }.getOrNull()
+                ?: return@Interceptor response
+            val filteredBytes = runCatching {
+                AdPlaylistFilter.readAndFilter(uri, java.io.ByteArrayInputStream(originalBytes))
+            }.getOrNull() ?: originalBytes
+
+            val mediaType = body.contentType() ?: okhttp3.MediaType.get("application/vnd.apple.mpegurl")
+            response.newBuilder()
+                .removeHeader("Content-Length")
+                .removeHeader("Content-Encoding")
+                .body(okhttp3.ResponseBody.create(mediaType, filteredBytes))
+                .build()
+        }
+    }
 }
 

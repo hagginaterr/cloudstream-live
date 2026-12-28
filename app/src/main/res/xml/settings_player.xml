@@ -121,6 +121,13 @@
 
         <SwitchPreference
             android:icon="@drawable/ic_baseline_extension_24"
+            android:summary="Strips Twitch SSAI mid-roll/pre-roll ad segments from live playlists without breaking playback"
+            android:title="Filter stitched ads (SmarterPurpleTV)"
+            app:defaultValue="true"
+            app:key="twitch_ad_playlist_filter_key" />
+
+        <SwitchPreference
+            android:icon="@drawable/ic_baseline_extension_24"
             android:summary="Passes raw proxy URL without fast_bread/Client-Id, and auto-retries other proxies if stitched ads are detected"
             android:title="Experimental zero-ad proxy mode"
             app:defaultValue="false"

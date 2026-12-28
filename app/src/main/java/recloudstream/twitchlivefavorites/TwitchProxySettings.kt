@@ -33,6 +33,7 @@ object TwitchProxySettings {
     const val PREF_KEY_CUSTOM_URL = "twitch_proxy_custom_url_key"
     const val PREF_KEY_AUTO_DETECT = "twitch_proxy_auto_detect_key"
     const val PREF_KEY_EXPERIMENTAL_ADBLOCK = "twitch_proxy_experimental_adblock_key"
+    const val PREF_KEY_AD_PLAYLIST_FILTER = "twitch_ad_playlist_filter_key"
 
     const val PRESET_NONE = "none"
     const val PRESET_NADEKO = "nadeko"
@@ -196,6 +197,10 @@ object TwitchProxySettings {
 
     fun isExperimentalAdBlockEnabled(context: Context? = CloudStreamApp.context): Boolean {
         return prefs(context)?.getBoolean(PREF_KEY_EXPERIMENTAL_ADBLOCK, false) == true
+    }
+
+    fun isAdPlaylistFilterEnabled(context: Context? = CloudStreamApp.context): Boolean {
+        return prefs(context)?.getBoolean(PREF_KEY_AD_PLAYLIST_FILTER, true) != false
     }
 
     private fun buildUrlFromTemplate(
