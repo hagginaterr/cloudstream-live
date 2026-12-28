@@ -1817,18 +1817,102 @@ private fun normalizeChannel(value: String): String {
         return links to avUrls
     }
 
-    private suspend fun fetchProxiedTwitchLiveLinks(channelLogin: String): List<ExtractorLink> {
-        val proxyUrl = TwitchProxySettings.buildProxyPlaylistUrl(channelLogin) ?: return emptyList()
+    private suspend fun fetchProxyPlaylistTextRaw(url: String): String? {
+        return runCatching {
+            app.get(
+                url,
+                headers = mapOf("User-Agent" to twitchWebUserAgent),
+            ).text
+        }.getOrNull()
+    }
+
+    private fun firstChildPlaylistUrl(masterUrl: String, masterBody: String): String? {
+        var sawStreamInf = false
+        for (rawLine in masterBody.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                sawStreamInf = true
+            } else if (sawStreamInf && line.isNotBlank() && !line.startsWith("#")) {
+                return resolveTwitchPlaylistUrl(masterUrl, line)
+            }
+        }
+        return null
+    }
+
+    private fun containsStitchedAdMarker(playlistBody: String): Boolean {
+        val lower = playlistBody.lowercase()
+        return lower.contains("stitched-ad") ||
+            lower.contains("x-tv-twitch-ad") ||
+            lower.contains("amazon-adsystem") ||
+            (lower.contains("#ext-x-daterange") && lower.contains("twitch-ad"))
+    }
+
+    private suspend fun fetchProxiedTwitchLiveLinks(
+        channelLogin: String,
+    ): Pair<List<ExtractorLink>, String?> {
+        if (TwitchProxySettings.isExperimentalAdBlockEnabled()) {
+            val candidates = TwitchProxySettings.orderedExperimentalProxyCandidates(channelLogin)
+            if (candidates.isEmpty()) return emptyList<ExtractorLink>() to null
+
+            var fallbackCandidate: Pair<String, String>? = null
+            for ((label, proxyUrl) in candidates.take(6)) {
+                val masterBody = fetchProxyPlaylistTextRaw(proxyUrl)
+                    ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
+                    ?: continue
+
+                if (fallbackCandidate == null) {
+                    fallbackCandidate = label to proxyUrl
+                }
+
+                val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody)
+                val childBody = childUrl?.let { fetchProxyPlaylistTextRaw(it) }
+                val hasAd = childBody != null && containsStitchedAdMarker(childBody)
+                if (hasAd) {
+                    // Skip this proxy and automatically try the next working candidate.
+                    continue
+                }
+
+                return listOf(
+                    newExtractorLink(
+                        name,
+                        "$name Auto",
+                        proxyUrl,
+                    ) {
+                        this.type = ExtractorLinkType.M3U8
+                        this.quality = getQualityFromName("auto")
+                        this.referer = ""
+                        this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                    },
+                ) to "Proxy: $label (exp)"
+            }
+
+            val (fallbackLabel, fallbackUrl) = fallbackCandidate ?: return emptyList<ExtractorLink>() to null
+            return listOf(
+                newExtractorLink(
+                    name,
+                    "$name Auto",
+                    fallbackUrl,
+                ) {
+                    this.type = ExtractorLinkType.M3U8
+                    this.quality = getQualityFromName("auto")
+                    this.referer = ""
+                    this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                },
+            ) to "Proxy: $fallbackLabel (exp, ad fallback)"
+        }
+
+        val proxyUrl = TwitchProxySettings.buildProxyPlaylistUrl(channelLogin)
+            ?: return emptyList<ExtractorLink>() to null
         val body = fetchTwitchPlaylistText(proxyUrl)
             ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
-            ?: return emptyList()
+            ?: return emptyList<ExtractorLink>() to null
 
         val parsed = parseTwitchVodMasterPlaylist(
             masterUrl = proxyUrl,
             body = body,
             linkNamePrefix = name,
         )
-        return parsed.ifEmpty {
+        val links = parsed.ifEmpty {
             listOf(
                 newExtractorLink(
                     name,
@@ -1842,6 +1926,7 @@ private fun normalizeChannel(value: String): String {
                 },
             )
         }
+        return links to "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}"
     }
 
     private fun twitchVodMasterPlaylistQuery(token: TwitchPlaybackAccessToken): String {
@@ -3139,16 +3224,16 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
         }
 
         // Secondary fallback: configured PurpleTV-style proxy (Luminous / Perfprod / Custom).
-        val proxiedLinks = runCatching {
+        val (proxiedLinks, proxyMethodLabel) = runCatching {
             fetchProxiedTwitchLiveLinks(channelLogin)
-        }.getOrDefault(emptyList())
+        }.getOrElse { emptyList<ExtractorLink>() to null }
 
         if (proxiedLinks.isNotEmpty()) {
             return emit(
                 links = proxiedLinks,
                 explicitVodChatId = currentVodChatId,
                 liveDvr = currentVodChatId != null,
-                sourceMethod = "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
+                sourceMethod = proxyMethodLabel ?: "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
             )
         }
 

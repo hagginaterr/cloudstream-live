@@ -32,6 +32,7 @@ object TwitchProxySettings {
     const val PREF_KEY_PRESET = "twitch_proxy_preset_key"
     const val PREF_KEY_CUSTOM_URL = "twitch_proxy_custom_url_key"
     const val PREF_KEY_AUTO_DETECT = "twitch_proxy_auto_detect_key"
+    const val PREF_KEY_EXPERIMENTAL_ADBLOCK = "twitch_proxy_experimental_adblock_key"
 
     const val PRESET_NONE = "none"
     const val PRESET_NADEKO = "nadeko"
@@ -193,7 +194,15 @@ object TwitchProxySettings {
         }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    private fun buildUrlFromTemplate(rawTemplate: String, channelLogin: String): String? {
+    fun isExperimentalAdBlockEnabled(context: Context? = CloudStreamApp.context): Boolean {
+        return prefs(context)?.getBoolean(PREF_KEY_EXPERIMENTAL_ADBLOCK, false) == true
+    }
+
+    private fun buildUrlFromTemplate(
+        rawTemplate: String,
+        channelLogin: String,
+        includeFastBread: Boolean = true,
+    ): String? {
         val cleanLogin = channelLogin.trim().lowercase().filter { it.isLetterOrDigit() || it == '_' }
         if (cleanLogin.isBlank()) return null
 
@@ -210,15 +219,25 @@ object TwitchProxySettings {
             trimmed.contains("[channel]", ignoreCase = true)
 
         if (hasPlaceholder) {
-            return trimmed
+            val built = trimmed
                 .replace("\${channel}", cleanLogin, ignoreCase = true)
                 .replace("\$channel", cleanLogin, ignoreCase = true)
                 .replace("{channel}", cleanLogin, ignoreCase = true)
                 .replace("[channel]", cleanLogin, ignoreCase = true)
+            return if (!includeFastBread) {
+                built
+                    .replace(Regex("([?&])fast_bread=true(&|$)", RegexOption.IGNORE_CASE)) { m ->
+                        if (m.groupValues[1] == "?" && m.groupValues[2] == "&") "?" else m.groupValues[2]
+                    }
+                    .trimEnd('?', '&')
+            } else {
+                built
+            }
         }
 
         val base = trimmed.trimEnd('/')
-        return "$base/live/$cleanLogin?allow_source=true&allow_audio_only=true&fast_bread=true"
+        val fastBread = if (includeFastBread) "&fast_bread=true" else ""
+        return "$base/live/$cleanLogin?allow_source=true&allow_audio_only=true$fastBread"
     }
 
     /**
@@ -229,6 +248,7 @@ object TwitchProxySettings {
     fun buildProxyPlaylistUrl(
         channelLogin: String,
         context: Context? = CloudStreamApp.context,
+        includeFastBread: Boolean = true,
     ): String? {
         val presetId = getSelectedPresetId(context)
         if (presetId == PRESET_NONE) return null
@@ -238,7 +258,45 @@ object TwitchProxySettings {
             else -> presets.firstOrNull { it.id == presetId }?.urlTemplate.orEmpty()
         }
 
-        return buildUrlFromTemplate(rawTemplate, channelLogin)
+        return buildUrlFromTemplate(rawTemplate, channelLogin, includeFastBread = includeFastBread)
+    }
+
+    /**
+     * Returns candidate `(shortLabel, playlistUrl)` pairs for experimental zero-ad mode:
+     * starts with the selected preset, then remaining presets (plus Custom if configured),
+     * omitting `fast_bread=true`.
+     */
+    fun orderedExperimentalProxyCandidates(
+        channelLogin: String,
+        context: Context? = CloudStreamApp.context,
+    ): List<Pair<String, String>> {
+        val selectedId = getSelectedPresetId(context)
+        if (selectedId == PRESET_NONE) return emptyList()
+
+        val customUrl = getCustomUrl(context)
+        val orderedPresets = buildList {
+            presets.firstOrNull { it.id == selectedId }?.let { add(it) }
+            presets.forEach { preset ->
+                if (preset.id != selectedId && preset.id != PRESET_NONE) {
+                    add(preset)
+                }
+            }
+        }
+
+        return orderedPresets.mapNotNull { preset ->
+            val template = when (preset.id) {
+                PRESET_CUSTOM -> customUrl
+                else -> preset.urlTemplate
+            }
+            if (template.isBlank()) return@mapNotNull null
+            val url = buildUrlFromTemplate(template, channelLogin, includeFastBread = false)
+                ?: return@mapNotNull null
+            val shortLabel = when (preset.id) {
+                PRESET_CUSTOM -> "Custom Proxy"
+                else -> preset.label.removeSuffix(" (default)")
+            }
+            shortLabel to url
+        }.distinctBy { it.second }
     }
 
     private fun fetchAnyLiveChannelLogin(): String? {

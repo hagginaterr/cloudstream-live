@@ -118,6 +118,13 @@
             android:key="twitch_proxy_custom_url_key"
             android:summary="Base URL or template using $channel (PurpleTV format)"
             android:title="Custom proxy URL" />
+
+        <SwitchPreference
+            android:icon="@drawable/ic_baseline_extension_24"
+            android:summary="Passes raw proxy URL without fast_bread/Client-Id, and auto-retries other proxies if stitched ads are detected"
+            android:title="Experimental zero-ad proxy mode"
+            app:defaultValue="false"
+            app:key="twitch_proxy_experimental_adblock_key" />
     </PreferenceCategory>
 
 </PreferenceScreen>
