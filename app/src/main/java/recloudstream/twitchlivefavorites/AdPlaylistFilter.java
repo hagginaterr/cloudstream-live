@@ -515,12 +515,18 @@ public final class AdPlaylistFilter {
     /**
      * Whether a request for this uri should be filtered. Only Twitch media playlists are of
      * interest; segments and everything else flow through untouched.
+     * Supports both legacy `.m3u8` paths and modern `/v1/playlist/<token>` paths.
      */
     public static boolean shouldFilter(Uri uri) {
         if (uri == null || uri.getHost() == null) return false;
 
+        String host = uri.getHost().toLowerCase(Locale.US);
         String path = uri.getPath();
-        return uri.getHost().endsWith(HOST_SUFFIX) && path != null && path.endsWith(PLAYLIST_EXTENSION);
+        if (path == null) return false;
+
+        boolean isTwitchHost = host.endsWith(HOST_SUFFIX) || host.endsWith(".live-video.net");
+        boolean isPlaylistPath = path.endsWith(PLAYLIST_EXTENSION) || path.contains("/v1/playlist/");
+        return isTwitchHost && isPlaylistPath;
     }
 
     /**

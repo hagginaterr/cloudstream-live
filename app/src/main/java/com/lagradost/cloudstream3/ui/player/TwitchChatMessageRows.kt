@@ -331,6 +331,13 @@ internal object TwitchChatMessageRows {
             prepareAnimatedDrawable(drawable)
 
             val span = if (spanHost != null && drawable is Animatable) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    spanHost.layerType != View.LAYER_TYPE_SOFTWARE
+                ) {
+                    // Fire OS 6/7 (API 25-28) requires a software layer for Movie.draw()
+                    // and early AnimatedImageDrawable frames inside a TextView span.
+                    spanHost.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                }
                 AnimatedInlineImageSpan(spanHost, drawable)
             } else {
                 ImageSpan(drawable, ImageSpan.ALIGN_BOTTOM)
