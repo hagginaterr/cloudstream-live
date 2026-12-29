@@ -3202,6 +3202,22 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             )
         }
 
+        // In experimental zero-ad mode, prefer the ad-probed proxy list before pwn.sh.
+        if (TwitchProxySettings.isExperimentalAdBlockEnabled()) {
+            val (proxiedLinks, proxyMethodLabel) = runCatching {
+                fetchProxiedTwitchLiveLinks(channelLogin)
+            }.getOrElse { emptyList<ExtractorLink>() to null }
+
+            if (proxiedLinks.isNotEmpty()) {
+                return emit(
+                    links = proxiedLinks,
+                    explicitVodChatId = currentVodChatId,
+                    liveDvr = currentVodChatId != null,
+                    sourceMethod = proxyMethodLabel ?: "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
+                )
+            }
+        }
+
         val pwnLinks = liveResponse?.urls?.map { (qualityName, streamUrl) ->
             val quality = getQualityFromName(qualityName.substringBefore("p"))
             newExtractorLink(
@@ -3226,17 +3242,19 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
         }
 
         // Secondary fallback: configured PurpleTV-style proxy (Luminous / Perfprod / Custom).
-        val (proxiedLinks, proxyMethodLabel) = runCatching {
-            fetchProxiedTwitchLiveLinks(channelLogin)
-        }.getOrElse { emptyList<ExtractorLink>() to null }
+        if (!TwitchProxySettings.isExperimentalAdBlockEnabled()) {
+            val (proxiedLinks, proxyMethodLabel) = runCatching {
+                fetchProxiedTwitchLiveLinks(channelLogin)
+            }.getOrElse { emptyList<ExtractorLink>() to null }
 
-        if (proxiedLinks.isNotEmpty()) {
-            return emit(
-                links = proxiedLinks,
-                explicitVodChatId = currentVodChatId,
-                liveDvr = currentVodChatId != null,
-                sourceMethod = proxyMethodLabel ?: "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
-            )
+            if (proxiedLinks.isNotEmpty()) {
+                return emit(
+                    links = proxiedLinks,
+                    explicitVodChatId = currentVodChatId,
+                    liveDvr = currentVodChatId != null,
+                    sourceMethod = proxyMethodLabel ?: "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}",
+                )
+            }
         }
 
         // Final fallback to direct Twitch GQL + Usher when both pwn.sh and proxy fail.
@@ -3263,6 +3281,15 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
         if (isClip || isCompletedVod) return null
 
         AdPlaylistFilter.setEnabled(true)
+        AdPlaylistFilter.setAdReloadListener {
+            val label = Regex("""Proxy:\s*([^(\n]+)""")
+                .find(meta)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                ?: TwitchProxySettings.getSelectedShortLabel()
+            TwitchProxySettings.markProxyAdCooldown(label)
+        }
 
         return okhttp3.Interceptor { chain ->
             val request = chain.request()
@@ -3279,15 +3306,36 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 android.net.Uri.parse(response.request.url.toString())
             }.getOrNull() ?: return@Interceptor response
 
-            if (!AdPlaylistFilter.shouldFilter(uri)) {
+            val contentTypeStr = body.contentType()?.toString()?.lowercase().orEmpty()
+            val isKnownPlaylist = AdPlaylistFilter.shouldFilter(uri)
+            val looksLikeM3u8 = isKnownPlaylist ||
+                contentTypeStr.contains("mpegurl") ||
+                uri.path.orEmpty().endsWith(".m3u8", ignoreCase = true)
+            if (!looksLikeM3u8) {
                 return@Interceptor response
             }
 
             val originalBytes = runCatching { body.bytes() }.getOrNull()
                 ?: return@Interceptor response
-            val filteredBytes = runCatching {
-                AdPlaylistFilter.readAndFilter(uri, java.io.ByteArrayInputStream(originalBytes))
-            }.getOrNull() ?: originalBytes
+            val filteredBytes = if (isKnownPlaylist) {
+                runCatching {
+                    AdPlaylistFilter.readAndFilter(uri, java.io.ByteArrayInputStream(originalBytes))
+                }.getOrNull() ?: originalBytes
+            } else {
+                val preview = String(originalBytes, Charsets.UTF_8)
+                val isMediaPlaylist = preview.contains("#EXTINF", ignoreCase = true) &&
+                    !preview.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+                if (isMediaPlaylist && containsStitchedAdMarker(preview)) {
+                    runCatching {
+                        AdPlaylistFilter.readAndFilterMediaPlaylist(
+                            uri,
+                            java.io.ByteArrayInputStream(originalBytes),
+                        )
+                    }.getOrNull() ?: originalBytes
+                } else {
+                    originalBytes
+                }
+            }
 
             val mediaType = body.contentType() ?: "application/vnd.apple.mpegurl".toMediaType()
             response.newBuilder()

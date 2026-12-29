@@ -664,8 +664,33 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        CommonActivity.dispatchKeyEvent(this, event) ?: super.dispatchKeyEvent(event)
+    private fun isInsideLiveHomeList(view: View?): Boolean {
+        var cur: View? = view
+        while (cur != null) {
+            if (cur.id == R.id.home_master_recycler || cur.id == R.id.home_child_recyclerview) {
+                return true
+            }
+            cur = cur.parent as? View
+        }
+        return false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val mini = com.lagradost.cloudstream3.ui.player.TwitchMiniPlayerManager
+            if (mini.isShowing()) {
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && !mini.hasFocus()) {
+                    val focused = currentFocus
+                    if (isInsideLiveHomeList(focused)) {
+                        if (mini.focusFrom(focused)) return true
+                    }
+                } else if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && mini.hasFocus()) {
+                    if (mini.returnFocusDown()) return true
+                }
+            }
+        }
+        return CommonActivity.dispatchKeyEvent(this, event) ?: super.dispatchKeyEvent(event)
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean =
         CommonActivity.onKeyDown(this, keyCode, event) ?: super.onKeyDown(keyCode, event)

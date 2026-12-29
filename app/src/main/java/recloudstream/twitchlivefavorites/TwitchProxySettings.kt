@@ -266,10 +266,29 @@ object TwitchProxySettings {
         return buildUrlFromTemplate(rawTemplate, channelLogin, includeFastBread = includeFastBread)
     }
 
+    private const val PROXY_AD_COOLDOWN_MS = 10 * 60 * 1000L
+    private val proxyAdCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun markProxyAdCooldown(shortLabel: String?) {
+        val key = shortLabel?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
+        proxyAdCooldowns[key] = System.currentTimeMillis() + PROXY_AD_COOLDOWN_MS
+    }
+
+    private fun isOnAdCooldown(shortLabel: String): Boolean {
+        val key = shortLabel.trim().lowercase()
+        val until = proxyAdCooldowns[key] ?: return false
+        if (System.currentTimeMillis() >= until) {
+            proxyAdCooldowns.remove(key)
+            return false
+        }
+        return true
+    }
+
     /**
      * Returns candidate `(shortLabel, playlistUrl)` pairs for experimental zero-ad mode:
      * starts with the selected preset, then remaining presets (plus Custom if configured),
-     * omitting `fast_bread=true`.
+     * omitting `fast_bread=true`, and pushing any proxy that recently served a midroll ad
+     * to the back of the list.
      */
     fun orderedExperimentalProxyCandidates(
         channelLogin: String,
@@ -288,7 +307,7 @@ object TwitchProxySettings {
             }
         }
 
-        return orderedPresets.mapNotNull { preset ->
+        val candidates = orderedPresets.mapNotNull { preset ->
             val template = when (preset.id) {
                 PRESET_CUSTOM -> customUrl
                 else -> preset.urlTemplate
@@ -302,6 +321,9 @@ object TwitchProxySettings {
             }
             shortLabel to url
         }.distinctBy { it.second }
+
+        val (cooling, fresh) = candidates.partition { isOnAdCooldown(it.first) }
+        return fresh + cooling
     }
 
     private fun fetchAnyLiveChannelLogin(): String? {

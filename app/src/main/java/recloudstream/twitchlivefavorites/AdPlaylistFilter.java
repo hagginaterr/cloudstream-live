@@ -537,6 +537,17 @@ public final class AdPlaylistFilter {
         return readAndFilter(uri, inputStream, System.currentTimeMillis());
     }
 
+    /**
+     * Filters any Twitch HLS media playlist (including proxy-rewritten child playlists hosted on
+     * a custom/proxy domain). Caller must ensure the input is a media playlist (#EXTINF), not a
+     * master playlist (#EXT-X-STREAM-INF).
+     */
+    public static byte[] readAndFilterMediaPlaylist(Uri uri, InputStream inputStream) throws IOException {
+        if (!enabled || uri == null) return null;
+        byte[] original = readAllBytes(inputStream);
+        return filterBytes(uri, original, System.currentTimeMillis());
+    }
+
     private static byte[] readAllBytes(InputStream inputStream) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(16 * 1024);
         byte[] buffer = new byte[8 * 1024];
@@ -551,6 +562,10 @@ public final class AdPlaylistFilter {
         if (!enabled || !shouldFilter(uri)) return null;
 
         byte[] original = readAllBytes(inputStream);
+        return filterBytes(uri, original, now);
+    }
+
+    private static byte[] filterBytes(Uri uri, byte[] original, long now) {
 
         try {
             FilterResult result = filter(original, uri.toString(), now);

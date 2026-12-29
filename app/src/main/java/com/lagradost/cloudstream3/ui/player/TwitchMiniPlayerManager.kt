@@ -34,10 +34,31 @@ object TwitchMiniPlayerManager {
     private var normalCornerRadiusPx: Float = 0f
     private var normalElevationPx: Float = 0f
     private var onExpandAction: (() -> Unit)? = null
+    private var lastFocusedBeforeMiniPlayer: WeakReference<View>? = null
 
     fun isShowing(): Boolean = activePlayer != null && overlayRef?.get() != null
 
     fun isPlaying(): Boolean = activePlayer?.isPlaying == true || activePlayer?.playWhenReady == true
+
+    fun hasFocus(): Boolean = overlayRef?.get()?.hasFocus() == true
+
+    fun focusFrom(previousFocus: View?): Boolean {
+        val overlay = overlayRef?.get() ?: return false
+        if (previousFocus != null && previousFocus != overlay) {
+            lastFocusedBeforeMiniPlayer = WeakReference(previousFocus)
+        }
+        return overlay.requestFocus()
+    }
+
+    fun returnFocusDown(): Boolean {
+        val prev = lastFocusedBeforeMiniPlayer?.get()
+        lastFocusedBeforeMiniPlayer = null
+        return if (prev != null && prev.isAttachedToWindow && prev.visibility == View.VISIBLE) {
+            prev.requestFocus()
+        } else {
+            false
+        }
+    }
 
     @OptIn(UnstableApi::class)
     fun dock(
@@ -207,6 +228,7 @@ object TwitchMiniPlayerManager {
         normalLayoutParams = null
         normalBackground = null
         onExpandAction = null
+        lastFocusedBeforeMiniPlayer = null
 
         val player = activePlayer
         activePlayer = null
