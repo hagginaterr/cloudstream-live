@@ -736,10 +736,15 @@ class CS3IPlayer : IPlayer {
 
     override fun isAudioOnlyMode(): Boolean = audioOnlyModeEnabled
 
+    private fun isActivityInPip(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            com.lagradost.cloudstream3.CommonActivity.activity?.isInPictureInPictureMode == true
+    }
+
     override fun onStop() {
         Log.i(TAG, "onStop")
         saveData()
-        if (!isAudioOnlyBackground && !audioOnlyModeEnabled) {
+        if (!isAudioOnlyBackground && !audioOnlyModeEnabled && !isActivityInPip()) {
             handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
             if (usesTvPlaybackProfile()) {
                 releasePlayer(saveTime = false)
@@ -750,7 +755,7 @@ class CS3IPlayer : IPlayer {
     override fun onPause() {
         Log.i(TAG, "onPause")
         saveData()
-        if (!isAudioOnlyBackground && !audioOnlyModeEnabled) {
+        if (!isAudioOnlyBackground && !audioOnlyModeEnabled && !isActivityInPip()) {
             handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
         }
         //releasePlayer()

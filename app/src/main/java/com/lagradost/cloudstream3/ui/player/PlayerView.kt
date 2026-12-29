@@ -458,6 +458,10 @@ class PlayerView @JvmOverloads constructor(
     }
 
     fun onStop() {
+        val inPip = isInPIPMode ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                (context as? Activity)?.isInPictureInPictureMode == true)
+        if (inPip) return
         player.onStop()
     }
 
@@ -519,7 +523,11 @@ class PlayerView @JvmOverloads constructor(
                     @SuppressLint("UnspecifiedRegisterReceiverFlag")
                     activity?.registerReceiver(pipReceiver, filter)
                 }
-                val isPlaying = player.getIsPlaying()
+                var isPlaying = player.getIsPlaying()
+                if (!isPlaying && CommonActivity.isPipDesired) {
+                    player.handleEvent(CSPlayerEvent.Play, source = PlayerEventSource.Player)
+                    isPlaying = true
+                }
                 val status = if (isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused
                 updateIsPlaying(status, status)
             } else {
