@@ -3300,6 +3300,13 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
 
         AdPlaylistFilter.setEnabled(true)
         AdPlaylistFilter.setAdReloadListener {
+            val isPreroll = AdPlaylistFilter.isLastAdPreroll()
+            val remainingMs = AdPlaylistFilter.getLastAdBreakRemainingMs()
+            // Short midrolls (<= 20s) finish faster on a clean live-frame freeze than a full proxy
+            // reload; always escape prerolls and longer/unknown breaks immediately.
+            if (!isPreroll && remainingMs in 0L..20_000L) {
+                return@setAdReloadListener
+            }
             val label = Regex("""Proxy:\s*([^(\n]+)""")
                 .find(meta)
                 ?.groupValues

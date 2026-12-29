@@ -380,7 +380,18 @@ public final class AdPlaylistFilter {
     //window with live content after them are the tail of a break that already ended: they scroll
     //out on their own within a few refreshes, and a reload there only restarts playback on a
     //fresh session for nothing
-    private static void requestAdReloadIfNeeded(String playlistPath, boolean allAds, boolean holdsLiveEdge, long now) {
+    private static volatile long lastAdBreakRemainingMs = -1;
+    private static volatile boolean lastAdIsPreroll;
+
+    public static long getLastAdBreakRemainingMs() {
+        return lastAdBreakRemainingMs;
+    }
+
+    public static boolean isLastAdPreroll() {
+        return lastAdIsPreroll;
+    }
+
+    private static void requestAdReloadIfNeeded(String playlistPath, boolean allAds, boolean holdsLiveEdge, boolean preroll, long now) {
         if (playlistPath == null || (!allAds && !holdsLiveEdge)) return;
 
         boolean request = false;
@@ -399,7 +410,9 @@ public final class AdPlaylistFilter {
 
         AdReloadListener listener = adReloadListener;
         if (request && listener != null) {
-            Log.i(TAG, "requesting a stream reload to escape ads");
+            lastAdBreakRemainingMs = getAdBreakRemainingMs(playlistPath, now);
+            lastAdIsPreroll = preroll;
+            Log.i(TAG, "requesting a stream reload to escape ads (remainingMs=" + lastAdBreakRemainingMs + ", preroll=" + preroll + ")");
             listener.onAdReloadRequested();
         }
     }
@@ -583,7 +596,7 @@ public final class AdPlaylistFilter {
             else onAdHoldOver(playlistPath);
 
             onResumeOffset(playlistPath, result.resumeOffsetMs, now);
-            requestAdReloadIfNeeded(playlistPath, result.allAds, result.holdsLiveEdge, now);
+            requestAdReloadIfNeeded(playlistPath, result.allAds, result.holdsLiveEdge, result.preroll, now);
 
             return result.playlist != null ? result.playlist : original;
         } catch (Exception e) {
