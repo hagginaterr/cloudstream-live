@@ -676,6 +676,25 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         onUserLeaveHint(this)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.lagradost.cloudstream3.ui.player.TwitchMiniPlayerManager.setInPipMode(
+            isInPictureInPictureMode
+        )
+    }
+
+    override fun onStop() {
+        val inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+            isInPictureInPictureMode
+        if (!inPip && !recloudstream.twitchlivefavorites.TwitchAudioOnlyService.isRunning) {
+            com.lagradost.cloudstream3.ui.player.TwitchMiniPlayerManager.pause()
+        }
+        super.onStop()
+    }
+
     @SuppressLint("ApplySharedPref") // commit since the op needs to be synchronous
     private fun showConfirmExitDialog(settingsManager: SharedPreferences) {
         val confirmBeforeExit = settingsManager.getInt(getString(R.string.confirm_exit_key), -1)
@@ -708,6 +727,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onDestroy() {
+        com.lagradost.cloudstream3.ui.player.TwitchMiniPlayerManager.dismiss(releasePlayer = true)
         filesToDelete.forEach { path ->
             val result = File(path).deleteRecursively()
             if (result) {

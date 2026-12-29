@@ -291,7 +291,8 @@ object CommonActivity {
 
     /** Enters pip mode if it is both possible and desired to do so*/
     private fun Activity.enterPIPMode() {
-        if (!isPipDesired || !this.isPIPPossible()) return
+        val wantPip = isPipDesired || com.lagradost.cloudstream3.ui.player.TwitchMiniPlayerManager.isPlaying()
+        if (!wantPip || !this.isPIPPossible()) return
         if (recloudstream.twitchlivefavorites.TwitchAudioOnlyService.isRunning) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) return
 

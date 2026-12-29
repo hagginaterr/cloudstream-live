@@ -63,6 +63,7 @@ import com.lagradost.cloudstream3.utils.UIHelper.colorFromAttribute
 import com.lagradost.cloudstream3.utils.UIHelper.dismissSafe
 import com.lagradost.cloudstream3.utils.UIHelper.fixSystemBarsPadding
 import com.lagradost.cloudstream3.utils.UIHelper.hideSystemUI
+import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream3.utils.UIHelper.popCurrentPage
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
 import com.lagradost.cloudstream3.utils.setText
@@ -476,8 +477,15 @@ playerHostView?.releaseOverlayLayoutListener()
                 if (act != null && cs3 != null && cs3.getIsPlaying() &&
                     !inPip && !cs3.isAudioOnlyMode()
                 ) {
+                    val savedArgs = arguments?.let { android.os.Bundle(it) }
+                    val actRef = java.lang.ref.WeakReference(act)
+                    val onExpand: (() -> Unit)? = if (savedArgs != null) {
+                        {
+                            actRef.get()?.navigate(R.id.global_to_navigation_player, savedArgs)
+                        }
+                    } else null
                     cs3.detachExoPlayerForMiniPlayer()?.let { exo ->
-                        TwitchMiniPlayerManager.dock(act, exo)
+                        TwitchMiniPlayerManager.dock(act, exo, onExpand)
                     }
                 }
                 act?.popCurrentPage("FullScreenPlayer")

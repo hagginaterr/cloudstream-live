@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.ui.player
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -19,16 +20,24 @@ import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import java.lang.ref.WeakReference
 
 /**
- * Hosts a lightweight, seamless floating 16:9 corner mini-player inside MainActivity
+ * Hosts a lightweight, seamless floating 16:9 top-middle mini-player inside MainActivity
  * when the user presses Back from a playing stream so they can keep watching while
- * scrolling the Live Now feed.
+ * scrolling the Live Now feed, and navigate Up (TV) or tap (phone) to reload it.
  */
 object TwitchMiniPlayerManager {
     private var activePlayer: ExoPlayer? = null
     private var overlayRef: WeakReference<View>? = null
     private var playerViewRef: WeakReference<PlayerView>? = null
+    private var closeBtnRef: WeakReference<View>? = null
+    private var normalLayoutParams: FrameLayout.LayoutParams? = null
+    private var normalBackground: GradientDrawable? = null
+    private var normalCornerRadiusPx: Float = 0f
+    private var normalElevationPx: Float = 0f
+    private var onExpandAction: (() -> Unit)? = null
 
     fun isShowing(): Boolean = activePlayer != null && overlayRef?.get() != null
+
+    fun isPlaying(): Boolean = activePlayer?.isPlaying == true || activePlayer?.playWhenReady == true
 
     @OptIn(UnstableApi::class)
     fun dock(
@@ -47,32 +56,48 @@ object TwitchMiniPlayerManager {
         fun dp(v: Int): Int = (v * density).toInt()
 
         val isPhone = isLayout(PHONE)
-        val widthPx = dp(if (isPhone) 216 else 312)
+        val widthPx = dp(if (isPhone) 216 else 280)
         val heightPx = (widthPx * 9) / 16
         val cornerRadiusPx = dp(10).toFloat()
+        val elevationPx = dp(12).toFloat()
+        normalCornerRadiusPx = cornerRadiusPx
+        normalElevationPx = elevationPx
+        onExpandAction = onExpand
+
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusPx
+            setColor(Color.BLACK)
+            setStroke(dp(1), Color.argb(130, 255, 255, 255))
+        }
+        normalBackground = bg
 
         val container = FrameLayout(activity).apply {
-            elevation = dp(12).toFloat()
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = cornerRadiusPx
-                setColor(Color.BLACK)
-                setStroke(dp(1), Color.argb(120, 255, 255, 255))
-            }
+            elevation = elevationPx
+            background = bg
             clipToOutline = true
-            // Keep TV D-pad focus free for scrolling the Live Now feed behind it.
-            isFocusable = isPhone
-            isClickable = isPhone
-            if (isPhone) {
-                setOnClickListener {
-                    val expand = onExpand
-                    if (expand != null) {
-                        dismiss(releasePlayer = true)
-                        expand.invoke()
-                    } else {
-                        val p = activePlayer ?: return@setOnClickListener
-                        p.playWhenReady = !p.playWhenReady
-                    }
+            // Focusable on both Phone and TV so pressing Up on TV moves into the mini-player to reload it.
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            contentDescription = "Return to stream"
+            setOnFocusChangeListener { v, hasFocus ->
+                if (hasFocus) {
+                    bg.setStroke(dp(3), Color.parseColor("#A970FF"))
+                    v.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).start()
+                } else {
+                    bg.setStroke(dp(1), Color.argb(130, 255, 255, 255))
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }
+            }
+            setOnClickListener {
+                val expand = onExpandAction
+                if (expand != null) {
+                    dismiss(releasePlayer = true)
+                    expand.invoke()
+                } else {
+                    val p = activePlayer ?: return@setOnClickListener
+                    p.playWhenReady = !p.playWhenReady
                 }
             }
         }
@@ -113,10 +138,17 @@ object TwitchMiniPlayerManager {
             },
         )
 
-        val lp = FrameLayout.LayoutParams(widthPx, heightPx, Gravity.BOTTOM or Gravity.END).apply {
-            marginEnd = dp(if (isPhone) 12 else 28)
-            bottomMargin = dp(if (isPhone) 76 else 28)
+        val statusBarHeight = if (isPhone) {
+            val resId = activity.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resId > 0) activity.resources.getDimensionPixelSize(resId) else dp(24)
+        } else {
+            0
         }
+
+        val lp = FrameLayout.LayoutParams(widthPx, heightPx, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = if (isPhone) statusBarHeight + dp(8) else dp(16)
+        }
+        normalLayoutParams = lp
 
         contentRoot.addView(container, lp)
         exoPlayer.playWhenReady = true
@@ -124,6 +156,41 @@ object TwitchMiniPlayerManager {
         activePlayer = exoPlayer
         overlayRef = WeakReference(container)
         playerViewRef = WeakReference(videoView)
+        closeBtnRef = WeakReference(closeBtn)
+    }
+
+    /** Adjusts the mini-player between top-middle overlay and full-window PiP rendering. */
+    fun setInPipMode(inPip: Boolean) {
+        val overlay = overlayRef?.get() ?: return
+        val closeBtn = closeBtnRef?.get()
+        if (inPip) {
+            closeBtn?.visibility = View.GONE
+            overlay.elevation = 0f
+            overlay.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 0f
+                setColor(Color.BLACK)
+            }
+            overlay.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            )
+            activePlayer?.playWhenReady = true
+        } else {
+            closeBtn?.visibility = View.VISIBLE
+            overlay.elevation = normalElevationPx
+            normalBackground?.let { overlay.background = it }
+            normalLayoutParams?.let { overlay.layoutParams = it }
+        }
+    }
+
+    fun pause() {
+        activePlayer?.playWhenReady = false
+    }
+
+    fun isActivityInPip(activity: Activity): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode
     }
 
     fun dismiss(releasePlayer: Boolean = true) {
@@ -131,9 +198,15 @@ object TwitchMiniPlayerManager {
         pv?.player = null
         playerViewRef = null
 
+        closeBtnRef = null
+
         val overlay = overlayRef?.get()
         (overlay?.parent as? ViewGroup)?.removeView(overlay)
         overlayRef = null
+
+        normalLayoutParams = null
+        normalBackground = null
+        onExpandAction = null
 
         val player = activePlayer
         activePlayer = null
