@@ -665,11 +665,16 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     private fun isInsideLiveHomeList(view: View?): Boolean {
-        var cur: View? = view
+        var prev: View? = view
+        var cur: View? = view?.parent as? View
         while (cur != null) {
-            if (cur.id == R.id.home_master_recycler || cur.id == R.id.home_child_recyclerview) {
-                return true
+            if (cur.id == R.id.home_master_recycler &&
+                cur is androidx.recyclerview.widget.RecyclerView &&
+                prev != null
+            ) {
+                return cur.getChildAdapterPosition(prev) == 0
             }
+            prev = cur
             cur = cur.parent as? View
         }
         return false
