@@ -104,6 +104,11 @@ object TwitchMiniPlayerManager {
     ) {
         dismiss(releasePlayer = true)
 
+        if (isLayout(PHONE)) {
+            runCatching { exoPlayer.release() }
+            return
+        }
+
         val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: run {
             runCatching { exoPlayer.release() }
             return

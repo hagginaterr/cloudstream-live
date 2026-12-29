@@ -474,7 +474,7 @@ playerHostView?.releaseOverlayLayoutListener()
                 val cs3 = player as? CS3IPlayer
                 val inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
                     act?.isInPictureInPictureMode == true
-                if (act != null && cs3 != null && cs3.getIsPlaying() &&
+                if (isLayout(TV) && act != null && cs3 != null && cs3.getIsPlaying() &&
                     !inPip && !cs3.isAudioOnlyMode()
                 ) {
                     val savedArgs = arguments?.let { android.os.Bundle(it) }
