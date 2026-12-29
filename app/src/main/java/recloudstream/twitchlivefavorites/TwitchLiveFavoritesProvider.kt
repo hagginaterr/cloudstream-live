@@ -3307,6 +3307,7 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 ?.trim()
                 ?: TwitchProxySettings.getSelectedShortLabel()
             TwitchProxySettings.markProxyAdCooldown(label)
+            TwitchProxySettings.adReloadEscapeHandler?.invoke()
         }
 
         return okhttp3.Interceptor { chain ->

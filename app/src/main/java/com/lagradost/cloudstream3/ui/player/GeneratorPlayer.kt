@@ -3001,6 +3001,7 @@ override fun showMirrorsDialogue() {
     }
 
     override fun onDestroy() {
+        recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = null
         phoneTwitchPlayerController?.release()
         phoneTwitchPlayerController = null
         ResultFragment.updateUI()
@@ -3571,6 +3572,18 @@ override fun showMirrorsDialogue() {
             TwitchMiniPlayerManager.takeResumingSession()
         } else {
             null
+        }
+        var lastAdEscapeMs = 0L
+        recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = {
+            activity?.runOnUiThread {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!isAdded || view == null || (now - lastAdEscapeMs) < 15_000L) return@runOnUiThread
+                lastAdEscapeMs = now
+                showToast("Ad break — switching proxy…", Toast.LENGTH_SHORT)
+                isPlayerActive.set(false)
+                viewModel.forceClearCache = true
+                viewModel.loadLinks()
+            }
         }
         val selectedLink = currentSelectedLink
         if (miniSession != null) {

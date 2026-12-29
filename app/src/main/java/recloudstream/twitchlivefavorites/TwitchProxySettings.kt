@@ -269,6 +269,9 @@ object TwitchProxySettings {
     private const val PROXY_AD_COOLDOWN_MS = 10 * 60 * 1000L
     private val proxyAdCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    var adReloadEscapeHandler: (() -> Unit)? = null
+
     fun markProxyAdCooldown(shortLabel: String?) {
         val key = shortLabel?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
         proxyAdCooldowns[key] = System.currentTimeMillis() + PROXY_AD_COOLDOWN_MS
