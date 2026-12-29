@@ -3575,11 +3575,15 @@ override fun showMirrorsDialogue() {
         val selectedLink = currentSelectedLink
         if (miniSession != null) {
             val (miniExo, miniLink) = miniSession
+            isPlayerActive.set(true)
             currentSelectedLink = miniLink to null
             setPlayerDimen(null)
             setTitle()
             viewModel.modifyState {
-                copy(loading = Resource.Success(Unit))
+                copy(
+                    links = links.add(miniLink to null),
+                    loading = Resource.Success(Unit),
+                )
             }
             (player as? CS3IPlayer)?.adoptExistingExoPlayer(context, miniExo, miniLink)
         } else if (selectedLink == null) {
