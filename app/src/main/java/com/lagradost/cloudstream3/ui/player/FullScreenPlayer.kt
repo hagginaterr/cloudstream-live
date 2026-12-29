@@ -469,7 +469,18 @@ playerHostView?.releaseOverlayLayoutListener()
                 // netflix capture back and hide ~monke
                 onClickChange()
             } else {
-                activity?.popCurrentPage("FullScreenPlayer")
+                val act = activity
+                val cs3 = player as? CS3IPlayer
+                val inPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                    act?.isInPictureInPictureMode == true
+                if (act != null && cs3 != null && cs3.getIsPlaying() &&
+                    !inPip && !cs3.isAudioOnlyMode()
+                ) {
+                    cs3.detachExoPlayerForMiniPlayer()?.let { exo ->
+                        TwitchMiniPlayerManager.dock(act, exo)
+                    }
+                }
+                act?.popCurrentPage("FullScreenPlayer")
             }
         }
         playerHostView?.requestUpdateBrightnessOverlayOnNextLayout()

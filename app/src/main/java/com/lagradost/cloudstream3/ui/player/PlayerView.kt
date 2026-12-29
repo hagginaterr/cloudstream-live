@@ -524,7 +524,7 @@ class PlayerView @JvmOverloads constructor(
                     activity?.registerReceiver(pipReceiver, filter)
                 }
                 var isPlaying = player.getIsPlaying()
-                if (!isPlaying && CommonActivity.isPipDesired) {
+                if (!isPlaying && com.lagradost.cloudstream3.CommonActivity.isPipDesired) {
                     player.handleEvent(CSPlayerEvent.Play, source = PlayerEventSource.Player)
                     isPlaying = true
                 }

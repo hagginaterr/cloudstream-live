@@ -737,8 +737,16 @@ class CS3IPlayer : IPlayer {
     override fun isAudioOnlyMode(): Boolean = audioOnlyModeEnabled
 
     private fun isActivityInPip(): Boolean {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
             com.lagradost.cloudstream3.CommonActivity.activity?.isInPictureInPictureMode == true
+    }
+
+    /** Hands ownership of the active ExoPlayer to TwitchMiniPlayerManager so Back keeps it playing seamlessly. */
+    fun detachExoPlayerForMiniPlayer(): ExoPlayer? {
+        val active = exoPlayer ?: return null
+        twitchLivePlayerHandler.removeCallbacks(twitchLivePlayerMonitor)
+        exoPlayer = null
+        return active
     }
 
     override fun onStop() {
@@ -3166,6 +3174,7 @@ Player.STATE_ENDED -> {
                 }
             }
 
+            TwitchMiniPlayerManager.dismiss()
             currentLink = link
             currentTwitchVodId = TwitchVodChat.extractVodIdFromLink(link)
                 ?.filter { it.isDigit() }
