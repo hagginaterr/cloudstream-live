@@ -1819,12 +1819,26 @@ private fun normalizeChannel(value: String): String {
         return links to avUrls
     }
 
-    private suspend fun fetchProxyPlaylistTextRaw(url: String): String? {
+    private val experimentalProxyClient: okhttp3.OkHttpClient by lazy {
+        app.baseClient.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private fun fetchProxyPlaylistTextRaw(url: String): String? {
         return runCatching {
-            app.get(
-                url,
-                headers = mapOf("User-Agent" to twitchWebUserAgent),
-            ).text
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", twitchWebUserAgent)
+                .get()
+                .build()
+            experimentalProxyClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
         }.getOrNull()
     }
 
@@ -1849,6 +1863,30 @@ private fun normalizeChannel(value: String): String {
             (lower.contains("#ext-x-daterange") && lower.contains("twitch-ad"))
     }
 
+    private suspend fun buildExperimentalLinks(
+        proxyUrl: String,
+        masterBody: String,
+    ): List<ExtractorLink> {
+        val autoLink = newExtractorLink(
+            name,
+            "$name Auto",
+            proxyUrl,
+        ) {
+            this.type = ExtractorLinkType.M3U8
+            this.quality = getQualityFromName("auto")
+            this.referer = ""
+            this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+        }
+        // Include parsed weaver variants as backup mirrors in case the proxy rate-limits or rejects
+        // ExoPlayer's second request to proxyUrl.
+        val parsedBackups = parseTwitchVodMasterPlaylist(
+            masterUrl = proxyUrl,
+            body = masterBody,
+            linkNamePrefix = name,
+        )
+        return (listOf(autoLink) + parsedBackups).distinctBy { it.url }
+    }
+
     private suspend fun fetchProxiedTwitchLiveLinks(
         channelLogin: String,
     ): Pair<List<ExtractorLink>, String?> {
@@ -1856,51 +1894,31 @@ private fun normalizeChannel(value: String): String {
             val candidates = TwitchProxySettings.orderedExperimentalProxyCandidates(channelLogin)
             if (candidates.isEmpty()) return emptyList<ExtractorLink>() to null
 
-            var fallbackCandidate: Pair<String, String>? = null
-            for ((label, proxyUrl) in candidates.take(6)) {
+            var fallbackCandidate: Triple<String, String, String>? = null
+            for ((label, proxyUrl) in candidates.take(4)) {
                 val masterBody = fetchProxyPlaylistTextRaw(proxyUrl)
                     ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
                     ?: continue
 
+                val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody) ?: continue
+
                 if (fallbackCandidate == null) {
-                    fallbackCandidate = label to proxyUrl
+                    fallbackCandidate = Triple(label, proxyUrl, masterBody)
                 }
 
-                val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody)
-                val childBody = childUrl?.let { fetchProxyPlaylistTextRaw(it) }
+                val childBody = fetchProxyPlaylistTextRaw(childUrl)
                 val hasAd = childBody != null && containsStitchedAdMarker(childBody)
                 if (hasAd) {
                     // Skip this proxy and automatically try the next working candidate.
                     continue
                 }
 
-                return listOf(
-                    newExtractorLink(
-                        name,
-                        "$name Auto",
-                        proxyUrl,
-                    ) {
-                        this.type = ExtractorLinkType.M3U8
-                        this.quality = getQualityFromName("auto")
-                        this.referer = ""
-                        this.headers = mapOf("User-Agent" to twitchWebUserAgent)
-                    },
-                ) to "Proxy: $label (exp)"
+                return buildExperimentalLinks(proxyUrl, masterBody) to "Proxy: $label (exp)"
             }
 
-            val (fallbackLabel, fallbackUrl) = fallbackCandidate ?: return emptyList<ExtractorLink>() to null
-            return listOf(
-                newExtractorLink(
-                    name,
-                    "$name Auto",
-                    fallbackUrl,
-                ) {
-                    this.type = ExtractorLinkType.M3U8
-                    this.quality = getQualityFromName("auto")
-                    this.referer = ""
-                    this.headers = mapOf("User-Agent" to twitchWebUserAgent)
-                },
-            ) to "Proxy: $fallbackLabel (exp, ad fallback)"
+            val (fallbackLabel, fallbackUrl, fallbackBody) = fallbackCandidate
+                ?: return emptyList<ExtractorLink>() to null
+            return buildExperimentalLinks(fallbackUrl, fallbackBody) to "Proxy: $fallbackLabel (exp, ad fallback)"
         }
 
         val proxyUrl = TwitchProxySettings.buildProxyPlaylistUrl(channelLogin)
