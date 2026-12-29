@@ -3577,8 +3577,13 @@ override fun showMirrorsDialogue() {
             val (miniExo, miniLink) = miniSession
             isPlayerActive.set(true)
             currentSelectedLink = miniLink to null
+            binding?.playerLoadingOverlay?.isVisible = false
+            binding?.overlayLoadingSkipButton?.isVisible = false
+            playerBinding?.downloadHeader?.isVisible = false
+            playerBinding?.downloadHeaderToggle?.isVisible = false
             setPlayerDimen(null)
             setTitle()
+            updateTwitchStreamerOverlay()
             viewModel.modifyState {
                 copy(
                     links = links.add(miniLink to null),
