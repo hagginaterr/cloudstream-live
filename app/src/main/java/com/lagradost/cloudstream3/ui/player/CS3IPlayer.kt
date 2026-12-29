@@ -741,12 +741,56 @@ class CS3IPlayer : IPlayer {
             com.lagradost.cloudstream3.CommonActivity.activity?.isInPictureInPictureMode == true
     }
 
+    fun getCurrentLink(): ExtractorLink? = currentLink
+
     /** Hands ownership of the active ExoPlayer to TwitchMiniPlayerManager so Back keeps it playing seamlessly. */
     fun detachExoPlayerForMiniPlayer(): ExoPlayer? {
         val active = exoPlayer ?: return null
         twitchLivePlayerHandler.removeCallbacks(twitchLivePlayerMonitor)
         exoPlayer = null
         return active
+    }
+
+    /** Adopts an already-running ExoPlayer from TwitchMiniPlayerManager with zero reload/buffering. */
+    fun adoptExistingExoPlayer(
+        context: Context?,
+        existingExo: ExoPlayer,
+        link: ExtractorLink,
+    ) {
+        currentLink = link
+        currentTwitchVodId = TwitchVodChat.extractVodIdFromLink(link)
+            ?.filter { it.isDigit() }
+            ?.takeIf { it.isNotBlank() }
+        currentTwitchChatChannelLogin = TwitchLiveChat.extractChannelLoginFromLink(link)
+        twitchLiveAvUrl = link.twitchLiveAvUrl()
+        twitchLivePlayerContext = if (twitchLiveAvUrl != null) context?.applicationContext else null
+        currentIsTwitchLiveDvrStream =
+            link.hasTwitchLiveDvrMarker() && currentTwitchVodId != null
+        currentIsTwitchLiveRewindSource =
+            currentIsTwitchLiveDvrStream && link.hasTwitchLiveRewindSourceMarker()
+        currentIsTwitchVodStream =
+            currentTwitchVodId != null && !currentIsTwitchLiveDvrStream
+        currentIsTwitchStream =
+            currentIsTwitchLiveDvrStream ||
+                currentIsTwitchVodStream ||
+                currentTwitchChatChannelLogin != null
+
+        exoPlayer = existingExo
+        LiveHelper.registerPlayer(existingExo)
+        hasUsedFirstRender = true
+        existingExo.playWhenReady = true
+        isPlaying = true
+        event(PlayerAttachedEvent(existingExo))
+        val status = CSPlayerLoading.IsPlaying
+        event(StatusEvent(status, status))
+        val size = existingExo.videoSize
+        if (size.width > 0 && size.height > 0) {
+            event(ResizedEvent(height = size.height, width = size.width))
+        }
+        twitchLivePlayerHandler.removeCallbacks(twitchLivePlayerMonitor)
+        if (!usesTvPlaybackProfile() && twitchLiveAvUrl != null && currentIsTwitchLiveRewindSource) {
+            twitchLivePlayerHandler.post(twitchLivePlayerMonitor)
+        }
     }
 
     override fun onStop() {

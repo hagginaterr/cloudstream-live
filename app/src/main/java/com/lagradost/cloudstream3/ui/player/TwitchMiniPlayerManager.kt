@@ -17,15 +17,20 @@ import androidx.media3.ui.PlayerView
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
+import com.lagradost.cloudstream3.utils.ExtractorLink
 import java.lang.ref.WeakReference
 
 /**
  * Hosts a lightweight, seamless floating 16:9 top-middle mini-player inside MainActivity
  * when the user presses Back from a playing stream so they can keep watching while
- * scrolling the Live Now feed, and navigate Up (TV) or tap (phone) to reload it.
+ * scrolling the Live Now feed, and navigate Up (TV) or tap (phone) to seamlessly expand
+ * back to full-screen without reloading ExoPlayer.
  */
 object TwitchMiniPlayerManager {
+    const val ARG_RESUME_FROM_MINI_PLAYER = "twitch_resume_from_mini_player"
+
     private var activePlayer: ExoPlayer? = null
+    private var activeLink: ExtractorLink? = null
     private var overlayRef: WeakReference<View>? = null
     private var playerViewRef: WeakReference<PlayerView>? = null
     private var closeBtnRef: WeakReference<View>? = null
@@ -60,10 +65,41 @@ object TwitchMiniPlayerManager {
         }
     }
 
+    /**
+     * Detaches the mini-player overlay without releasing ExoPlayer so GeneratorPlayer/CS3IPlayer
+     * can adopt the already-running instance on the very next frame (zero reload/buffering).
+     */
+    fun takeResumingSession(): Pair<ExoPlayer, ExtractorLink>? {
+        val player = activePlayer ?: return null
+        val link = activeLink ?: return null
+        detachOverlayOnly()
+        activePlayer = null
+        activeLink = null
+        return player to link
+    }
+
+    private fun detachOverlayOnly() {
+        val pv = playerViewRef?.get()
+        pv?.player = null
+        playerViewRef = null
+
+        closeBtnRef = null
+
+        val overlay = overlayRef?.get()
+        (overlay?.parent as? ViewGroup)?.removeView(overlay)
+        overlayRef = null
+
+        normalLayoutParams = null
+        normalBackground = null
+        onExpandAction = null
+        lastFocusedBeforeMiniPlayer = null
+    }
+
     @OptIn(UnstableApi::class)
     fun dock(
         activity: Activity,
         exoPlayer: ExoPlayer,
+        link: ExtractorLink? = null,
         onExpand: (() -> Unit)? = null,
     ) {
         dismiss(releasePlayer = true)
@@ -84,6 +120,7 @@ object TwitchMiniPlayerManager {
         normalCornerRadiusPx = cornerRadiusPx
         normalElevationPx = elevationPx
         onExpandAction = onExpand
+        activeLink = link
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -97,7 +134,7 @@ object TwitchMiniPlayerManager {
             elevation = elevationPx
             background = bg
             clipToOutline = true
-            // Focusable on both Phone and TV so pressing Up on TV moves into the mini-player to reload it.
+            // Focusable on both Phone and TV so pressing Up on TV moves into the mini-player to expand it.
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
@@ -113,7 +150,14 @@ object TwitchMiniPlayerManager {
             }
             setOnClickListener {
                 val expand = onExpandAction
-                if (expand != null) {
+                if (expand != null && activeLink != null) {
+                    // Keep activePlayer alive so GeneratorPlayer adopts it seamlessly with zero reload.
+                    val pv = playerViewRef?.get()
+                    pv?.player = null
+                    val overlay = overlayRef?.get()
+                    (overlay?.parent as? ViewGroup)?.removeView(overlay)
+                    expand.invoke()
+                } else if (expand != null) {
                     dismiss(releasePlayer = true)
                     expand.invoke()
                 } else {
@@ -215,21 +259,8 @@ object TwitchMiniPlayerManager {
     }
 
     fun dismiss(releasePlayer: Boolean = true) {
-        val pv = playerViewRef?.get()
-        pv?.player = null
-        playerViewRef = null
-
-        closeBtnRef = null
-
-        val overlay = overlayRef?.get()
-        (overlay?.parent as? ViewGroup)?.removeView(overlay)
-        overlayRef = null
-
-        normalLayoutParams = null
-        normalBackground = null
-        onExpandAction = null
-        lastFocusedBeforeMiniPlayer = null
-
+        detachOverlayOnly()
+        activeLink = null
         val player = activePlayer
         activePlayer = null
         if (releasePlayer && player != null) {

@@ -3567,8 +3567,22 @@ override fun showMirrorsDialogue() {
 
         preferredAutoSelectSubtitles = getAutoSelectLanguageTagIETF()
 
+        val miniSession = if (arguments?.getBoolean(TwitchMiniPlayerManager.ARG_RESUME_FROM_MINI_PLAYER) == true) {
+            TwitchMiniPlayerManager.takeResumingSession()
+        } else {
+            null
+        }
         val selectedLink = currentSelectedLink
-        if (selectedLink == null) {
+        if (miniSession != null) {
+            val (miniExo, miniLink) = miniSession
+            currentSelectedLink = miniLink to null
+            setPlayerDimen(null)
+            setTitle()
+            viewModel.modifyState {
+                copy(loading = Resource.Success(Unit))
+            }
+            (player as? CS3IPlayer)?.adoptExistingExoPlayer(context, miniExo, miniLink)
+        } else if (selectedLink == null) {
             viewModel.loadLinks()
         } else {
             // Recreated view, so we need to recreate the

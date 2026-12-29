@@ -478,14 +478,16 @@ playerHostView?.releaseOverlayLayoutListener()
                     !inPip && !cs3.isAudioOnlyMode()
                 ) {
                     val savedArgs = arguments?.let { android.os.Bundle(it) }
+                    savedArgs?.putBoolean(TwitchMiniPlayerManager.ARG_RESUME_FROM_MINI_PLAYER, true)
                     val actRef = java.lang.ref.WeakReference(act)
                     val onExpand: (() -> Unit)? = if (savedArgs != null) {
                         {
                             actRef.get()?.navigate(R.id.global_to_navigation_player, savedArgs)
                         }
                     } else null
+                    val currentLink = cs3.getCurrentLink()
                     cs3.detachExoPlayerForMiniPlayer()?.let { exo ->
-                        TwitchMiniPlayerManager.dock(act, exo, onExpand)
+                        TwitchMiniPlayerManager.dock(act, exo, currentLink, onExpand)
                     }
                 }
                 act?.popCurrentPage("FullScreenPlayer")
