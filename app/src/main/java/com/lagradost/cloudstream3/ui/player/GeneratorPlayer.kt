@@ -3575,27 +3575,51 @@ override fun showMirrorsDialogue() {
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = {
             activity?.runOnUiThread {
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (!isAdded || view == null || adEscapeInFlight || (now - lastAdEscapeMs) < 15_000L) {
+                if (!isAdded || view == null) {
+                    android.util.Log.i("TwizzleAdEscape", "handler skip: detached")
+                    return@runOnUiThread
+                }
+                if (adEscapeInFlight) {
+                    android.util.Log.i("TwizzleAdEscape", "handler skip: inFlight")
+                    return@runOnUiThread
+                }
+                val sinceLast = now - lastAdEscapeMs
+                if (sinceLast < 15_000L) {
+                    android.util.Log.i("TwizzleAdEscape", "handler skip: cooldown ${sinceLast}ms")
                     return@runOnUiThread
                 }
                 val currentLink = currentSelectedLink?.first
                 val channelLogin = currentLink?.let {
                     recloudstream.twitchlivefavorites.TwitchLiveChat.extractChannelLoginFromLink(it)
-                }?.takeIf { it.isNotBlank() } ?: return@runOnUiThread
+                }?.takeIf { it.isNotBlank() }
+                if (channelLogin == null) {
+                    android.util.Log.i("TwizzleAdEscape", "handler skip: no channelLogin src=${currentLink?.url?.take(60)}")
+                    return@runOnUiThread
+                }
 
                 adEscapeInFlight = true
                 lastAdEscapeMs = now
+                android.util.Log.i("TwizzleAdEscape", "handler start probe channel=$channelLogin")
                 ioSafe {
                     val escaped = try {
                         recloudstream.twitchlivefavorites.TwitchApiLiveFavoritesProvider()
                             .fetchTwitchAdEscapeLink(channelLogin)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        android.util.Log.i("TwizzleAdEscape", "handler probe err=${t.message}")
                         null
                     }
                     activity?.runOnUiThread {
                         adEscapeInFlight = false
-                        if (!isAdded || view == null || escaped == null) return@runOnUiThread
+                        if (!isAdded || view == null) {
+                            android.util.Log.i("TwizzleAdEscape", "handler done: detached")
+                            return@runOnUiThread
+                        }
+                        if (escaped == null) {
+                            android.util.Log.i("TwizzleAdEscape", "handler done: no clean backup found")
+                            return@runOnUiThread
+                        }
                         val (cleanLink, method) = escaped
+                        android.util.Log.i("TwizzleAdEscape", "handler SWAP -> $method")
                         showToast("Ad break — switched to $method", Toast.LENGTH_SHORT)
                         currentSelectedLink = cleanLink to null
                         loadLink(cleanLink to null, true)

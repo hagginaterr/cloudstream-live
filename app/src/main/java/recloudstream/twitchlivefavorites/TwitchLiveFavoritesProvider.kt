@@ -2000,12 +2000,27 @@ private fun normalizeChannel(value: String): String {
         for ((label, proxyUrl) in proxyCandidates.take(5)) {
             val masterBody = fetchProxyPlaylistTextRaw(proxyUrl)
                 ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
-                ?: continue
-            val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody) ?: continue
-            val childBody = fetchProxyPlaylistTextRaw(childUrl) ?: continue
-            if (containsStitchedAdMarker(childBody)) continue
+            if (masterBody == null) {
+                android.util.Log.i("TwizzleAdEscape", "proxy $label fail=master")
+                continue
+            }
+            val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody)
+            if (childUrl == null) {
+                android.util.Log.i("TwizzleAdEscape", "proxy $label fail=no_child")
+                continue
+            }
+            val childBody = fetchProxyPlaylistTextRaw(childUrl)
+            if (childBody == null) {
+                android.util.Log.i("TwizzleAdEscape", "proxy $label fail=child")
+                continue
+            }
+            if (containsStitchedAdMarker(childBody)) {
+                android.util.Log.i("TwizzleAdEscape", "proxy $label dirty=ad")
+                continue
+            }
 
             val method = "Proxy: $label (escape)"
+            android.util.Log.i("TwizzleAdEscape", "proxy $label HIT clean")
             val link = newExtractorLink(name, "$name Auto", proxyUrl) {
                 this.type = ExtractorLinkType.M3U8
                 this.quality = getQualityFromName("auto")
@@ -2021,16 +2036,35 @@ private fun normalizeChannel(value: String): String {
 
         // 3. Final fallback: classic embed / autoplay tokens.
         for (playerType in listOf("embed", "autoplay")) {
-            val token = fetchTwitchLivePlaybackToken(cleanLogin, playerType = playerType) ?: continue
+            val token = fetchTwitchLivePlaybackToken(cleanLogin, playerType = playerType)
+            if (token == null) {
+                android.util.Log.i("TwizzleAdEscape", "fallback $playerType fail=token")
+                continue
+            }
             val masterUrl = twitchLiveMasterPlaylistUrl(cleanLogin, token)
             val masterBody = fetchProxyPlaylistTextRaw(masterUrl)
                 ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
-                ?: continue
-            val childUrl = firstChildPlaylistUrl(masterUrl, masterBody) ?: continue
-            val childBody = fetchProxyPlaylistTextRaw(childUrl) ?: continue
-            if (containsStitchedAdMarker(childBody)) continue
+            if (masterBody == null) {
+                android.util.Log.i("TwizzleAdEscape", "fallback $playerType fail=master")
+                continue
+            }
+            val childUrl = firstChildPlaylistUrl(masterUrl, masterBody)
+            if (childUrl == null) {
+                android.util.Log.i("TwizzleAdEscape", "fallback $playerType fail=no_child")
+                continue
+            }
+            val childBody = fetchProxyPlaylistTextRaw(childUrl)
+            if (childBody == null) {
+                android.util.Log.i("TwizzleAdEscape", "fallback $playerType fail=child")
+                continue
+            }
+            if (containsStitchedAdMarker(childBody)) {
+                android.util.Log.i("TwizzleAdEscape", "fallback $playerType dirty=ad")
+                continue
+            }
 
             val method = "Twitch $playerType (escape)"
+            android.util.Log.i("TwizzleAdEscape", "fallback $playerType HIT clean")
             val link = newExtractorLink(name, "$name $playerType", masterUrl) {
                 this.type = ExtractorLinkType.M3U8
                 this.quality = getQualityFromName("auto")
@@ -2044,6 +2078,7 @@ private fun normalizeChannel(value: String): String {
             return link to method
         }
 
+        android.util.Log.i("TwizzleAdEscape", "escape MISS channel=$cleanLogin all candidates dirty or failed")
         return null
     }
 
@@ -3420,6 +3455,10 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
                 remainingMs in 0L..20_000L &&
                 elapsedMs in 0L..19_999L &&
                 removedSegments < 10
+            android.util.Log.i(
+                "TwizzleAdEscape",
+                "reloadSignal preroll=$isPreroll rem=$remainingMs elap=$elapsedMs remSeg=$removedSegments short=$isShortMidroll proxy=$isProxySource label=$proxyLabel",
+            )
             if (isShortMidroll) {
                 return@setAdReloadListener
             }

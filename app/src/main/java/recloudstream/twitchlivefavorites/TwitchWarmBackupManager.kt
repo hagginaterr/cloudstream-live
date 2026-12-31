@@ -118,6 +118,8 @@ object TwitchWarmBackupManager {
             (lower.contains("#ext-x-daterange") && lower.contains("twitch-ad"))
     }
 
+    private const val TAG = "TwizzleAdEscape"
+
     fun start(channelLogin: String) {
         val clean = channelLogin.trim().lowercase().filter { it.isLetterOrDigit() || it == '_' }
         if (clean.isBlank()) return
@@ -125,6 +127,7 @@ object TwitchWarmBackupManager {
 
         stop()
         activeChannel = clean
+        android.util.Log.i(TAG, "warm start channel=$clean")
         activeJob = scope.launch {
             delay(WARM_START_DELAY_MS)
             while (isActive && activeChannel == clean) {
@@ -138,6 +141,7 @@ object TwitchWarmBackupManager {
                     synchronized(sessions) {
                         sessions.add(created)
                     }
+                    android.util.Log.i(TAG, "warm opened ${candidate.label} clean=${created.isClean}")
                 }
 
                 val snapshot = synchronized(sessions) { sessions.toList() }
@@ -146,19 +150,28 @@ object TwitchWarmBackupManager {
                     if (!isActive || activeChannel != clean) return@launch
                     val (code, body) = fetchTextWithStatus(session.childUrl)
                     if (code in listOf(401, 403, 404, 410)) {
+                        android.util.Log.i(TAG, "warm drop ${session.candidate.label} http=$code")
                         toDrop.add(session)
                         continue
                     }
                     if (body == null || !body.contains("#EXTM3U", ignoreCase = true)) {
                         session.consecutiveErrors += 1
+                        android.util.Log.i(
+                            TAG,
+                            "warm err ${session.candidate.label} http=$code count=${session.consecutiveErrors}",
+                        )
                         if (session.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
                             toDrop.add(session)
                         }
                         continue
                     }
+                    val wasClean = session.isClean
                     session.consecutiveErrors = 0
                     session.isClean = !containsAdMarkers(body)
                     session.lastUpdatedMs = System.currentTimeMillis()
+                    if (wasClean != session.isClean) {
+                        android.util.Log.i(TAG, "warm state ${session.candidate.label} clean=${session.isClean}")
+                    }
                 }
                 if (toDrop.isNotEmpty()) {
                     synchronized(sessions) {
@@ -172,11 +185,15 @@ object TwitchWarmBackupManager {
     }
 
     fun stop() {
+        val prev = activeChannel
         activeChannel = null
         activeJob?.cancel()
         activeJob = null
         synchronized(sessions) {
             sessions.clear()
+        }
+        if (prev != null) {
+            android.util.Log.i(TAG, "warm stop channel=$prev")
         }
     }
 
@@ -186,31 +203,58 @@ object TwitchWarmBackupManager {
         if (clean.isBlank()) return null
         val now = System.currentTimeMillis()
         synchronized(sessions) {
+            if (sessions.isEmpty()) {
+                android.util.Log.i(TAG, "warm take miss channel=$clean reason=empty")
+                return null
+            }
             val match = sessions.firstOrNull {
                 it.channelLogin == clean &&
                     it.isClean &&
                     (now - it.lastUpdatedMs) <= CLEAN_MAX_AGE_MS
-            } ?: return null
+            }
+            if (match == null) {
+                val summary = sessions.joinToString(",") {
+                    "${it.candidate.label}:clean=${it.isClean}:age=${now - it.lastUpdatedMs}ms"
+                }
+                android.util.Log.i(TAG, "warm take miss channel=$clean [$summary]")
+                return null
+            }
             sessions.remove(match)
+            android.util.Log.i(TAG, "warm take HIT channel=$clean ${match.candidate.label}")
             return match.masterUrl to match.candidate.label
         }
     }
 
     fun openCandidate(channelLogin: String, candidate: BackupCandidate): WarmSession? {
         val token = fetchPlaybackToken(channelLogin, candidate.playerType, candidate.platform)
-            ?: return null
+        if (token == null) {
+            android.util.Log.i(TAG, "cand ${candidate.label} fail=token")
+            return null
+        }
         val masterUrl = buildUsherMasterUrl(channelLogin, token.first, token.second, candidate)
-        val (_, masterBody) = fetchTextWithStatus(masterUrl)
-        if (masterBody == null || !masterBody.contains("#EXTM3U", ignoreCase = true)) return null
-        val childUrl = firstChildUrl(masterUrl, masterBody) ?: return null
-        val (_, childBody) = fetchTextWithStatus(childUrl)
-        if (childBody == null || !childBody.contains("#EXTM3U", ignoreCase = true)) return null
+        val (masterCode, masterBody) = fetchTextWithStatus(masterUrl)
+        if (masterBody == null || !masterBody.contains("#EXTM3U", ignoreCase = true)) {
+            android.util.Log.i(TAG, "cand ${candidate.label} fail=master http=$masterCode")
+            return null
+        }
+        val childUrl = firstChildUrl(masterUrl, masterBody)
+        if (childUrl == null) {
+            android.util.Log.i(TAG, "cand ${candidate.label} fail=no_child")
+            return null
+        }
+        val (childCode, childBody) = fetchTextWithStatus(childUrl)
+        if (childBody == null || !childBody.contains("#EXTM3U", ignoreCase = true)) {
+            android.util.Log.i(TAG, "cand ${candidate.label} fail=child http=$childCode")
+            return null
+        }
+        val clean = !containsAdMarkers(childBody)
+        android.util.Log.i(TAG, "cand ${candidate.label} ok clean=$clean")
         return WarmSession(
             channelLogin = channelLogin,
             candidate = candidate,
             masterUrl = masterUrl,
             childUrl = childUrl,
-            isClean = !containsAdMarkers(childBody),
+            isClean = clean,
             lastUpdatedMs = System.currentTimeMillis(),
         )
     }
