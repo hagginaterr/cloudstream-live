@@ -2997,6 +2997,7 @@ override fun showMirrorsDialogue() {
 
     override fun onDestroy() {
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = null
+        recloudstream.twitchlivefavorites.AdPlaylistFilter.setAdReloadListener(null)
         phoneTwitchPlayerController?.release()
         phoneTwitchPlayerController = null
         ResultFragment.updateUI()
@@ -3573,6 +3574,24 @@ override fun showMirrorsDialogue() {
             activity?.runOnUiThread {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (!isAdded || view == null || (now - lastAdEscapeMs) < 15_000L) return@runOnUiThread
+                if (!recloudstream.twitchlivefavorites.TwitchProxySettings.isExperimentalAdBlockEnabled()) {
+                    return@runOnUiThread
+                }
+                val sourceMethod = recloudstream.twitchlivefavorites.TwitchProxySettings
+                    .extractTwitchSourceMethod(currentSelectedLink?.first)
+                if (sourceMethod?.startsWith("Proxy:", ignoreCase = true) != true) {
+                    return@runOnUiThread
+                }
+                val currentProxyLabel = Regex("""(?i)Proxy:\s*([^(\n&]+)""")
+                    .find(sourceMethod)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+                if (!recloudstream.twitchlivefavorites.TwitchProxySettings
+                        .hasAlternativeProxyCandidate(currentProxyLabel, context)
+                ) {
+                    return@runOnUiThread
+                }
                 lastAdEscapeMs = now
                 showToast("Ad break — switching proxy…", Toast.LENGTH_SHORT)
                 isPlayerActive.set(false)
@@ -3657,11 +3676,13 @@ override fun showMirrorsDialogue() {
                     //if (it.value != true) {
                     //    showToast(activity, R.string.unexpected_error, Toast.LENGTH_SHORT)
                     //}
+                    viewModel.forceClearCache = false
                     startPlayer()
                 }
 
                 is Resource.Failure -> {
                     showToast(loading.errorString, Toast.LENGTH_LONG)
+                    viewModel.forceClearCache = false
                     startPlayer()
                 }
             }

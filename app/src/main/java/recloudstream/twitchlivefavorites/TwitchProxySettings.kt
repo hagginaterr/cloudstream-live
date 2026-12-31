@@ -329,6 +329,21 @@ object TwitchProxySettings {
         return fresh + cooling
     }
 
+    /**
+     * Returns true if at least one distinct proxy candidate other than [currentShortLabel]
+     * is configured and not currently on midroll ad cooldown.
+     */
+    fun hasAlternativeProxyCandidate(
+        currentShortLabel: String?,
+        context: Context? = CloudStreamApp.context,
+    ): Boolean {
+        val currentKey = currentShortLabel?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        return orderedExperimentalProxyCandidates("twitch", context).any { (label, _) ->
+            val key = label.trim().lowercase()
+            key != currentKey && !isOnAdCooldown(label)
+        }
+    }
+
     private fun fetchAnyLiveChannelLogin(): String? {
         return runCatching {
             val payload = JSONObject()

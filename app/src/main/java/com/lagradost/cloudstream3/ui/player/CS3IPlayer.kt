@@ -118,6 +118,7 @@ import com.lagradost.cloudstream3.utils.PLAYREADY_DRM_UUID
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
 import com.lagradost.cloudstream3.utils.WIDEVINE_DRM_UUID
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
+import recloudstream.twitchlivefavorites.AdPlaylistFilter
 import recloudstream.twitchlivefavorites.TwitchPlayerReconnect
 import kotlinx.coroutines.delay
 import okhttp3.Interceptor
@@ -140,6 +141,7 @@ private const val TWITCH_MAX_BUFFER_MS = 45_000
 private const val TWITCH_BUFFER_FOR_PLAYBACK_MS = 2_500
 private const val TWITCH_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000
 private const val TWITCH_LIVE_DELAY_LOG_INTERVAL_MS = 5_000L
+private const val AD_HOLD_STUCK_RETRY_DELAY_MS = 2_500L
 private const val TWITCH_RECONNECT_MAX_ATTEMPTS = 5
 private const val TWITCH_RECONNECT_INITIAL_DELAY_MS = 1_500L
 private const val TWITCH_RECONNECT_MAX_DELAY_MS = 12_000L
@@ -243,6 +245,55 @@ class CS3IPlayer : IPlayer {
                     this,
                     TWITCH_LIVE_PLAYER_MONITOR_INTERVAL_MS,
                 )
+            }
+        }
+    }
+    private var adHoldRecoveryPending = false
+    private val adHoldRecoveryRunnable = object : Runnable {
+        override fun run() {
+            adHoldRecoveryPending = false
+            val player = exoPlayer ?: return
+            if (!currentIsTwitchStream) return
+            if (AdPlaylistFilter.isAnyAdHoldActive()) {
+                // Still held on an ad hold — keep polling gently instead of looping prepare().
+                scheduleAdHoldRecovery(AD_HOLD_STUCK_RETRY_DELAY_MS)
+                return
+            }
+            Log.i(TAG, "Recovering Twitch live playback after ad hold")
+            player.seekToDefaultPosition()
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
+
+    private fun scheduleAdHoldRecovery(delayMs: Long) {
+        twitchLivePlayerHandler.removeCallbacks(adHoldRecoveryRunnable)
+        adHoldRecoveryPending = true
+        twitchLivePlayerHandler.postDelayed(adHoldRecoveryRunnable, delayMs)
+    }
+
+    private fun cancelAdHoldRecovery() {
+        adHoldRecoveryPending = false
+        twitchLivePlayerHandler.removeCallbacks(adHoldRecoveryRunnable)
+    }
+
+    private fun registerAdHoldListener() {
+        if (!currentIsTwitchStream) {
+            AdPlaylistFilter.setAdHoldListener(null)
+            return
+        }
+        AdPlaylistFilter.setAdHoldListener {
+            twitchLivePlayerHandler.post {
+                if (exoPlayer == null) return@post
+                if (!AdPlaylistFilter.isAnyAdHoldActive() && adHoldRecoveryPending) {
+                    cancelAdHoldRecovery()
+                    Log.i(TAG, "Ad hold ended; resuming live edge")
+                    exoPlayer?.let { player ->
+                        player.seekToDefaultPosition()
+                        player.prepare()
+                        player.playWhenReady = true
+                    }
+                }
             }
         }
     }
@@ -682,6 +733,8 @@ class CS3IPlayer : IPlayer {
 
     private fun releasePlayer(saveTime: Boolean = true) {
         Log.i(TAG, "releasePlayer")
+        cancelAdHoldRecovery()
+        AdPlaylistFilter.setAdHoldListener(null)
         clearTwitchRecommendedLivePositionOverride()
         releaseTwitchLivePlayer(
             restoreDvrPlayback = false,
@@ -777,6 +830,7 @@ class CS3IPlayer : IPlayer {
 
         exoPlayer = existingExo
         LiveHelper.registerPlayer(existingExo)
+        registerAdHoldListener()
         hasUsedFirstRender = true
         existingExo.playWhenReady = true
         isPlaying = true
@@ -2654,6 +2708,7 @@ companion object {
                 isTwitchLowLatency = isTwitchLowLatency,
             )
 
+            registerAdHoldListener()
             event(PlayerAttachedEvent(exoPlayer))
             exoPlayer?.prepare()
 
@@ -2793,10 +2848,22 @@ companion object {
                         }
 
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
+                            cancelAdHoldRecovery()
                             // Re-initialize player at the current live window default position.
                             exoPlayer?.seekToDefaultPosition()
                             exoPlayer?.prepare()
                             exoPlayer?.playWhenReady = true
+                        }
+
+                        // PlaylistStuckException during an active ad-freeze hold is expected when
+                        // #EXT-X-MEDIA-SEQUENCE is pinned; delay recovery instead of spinning in a
+                        // tight prepare() loop that flashes black and churns the spinner.
+                        error.cause is HlsPlaylistTracker.PlaylistStuckException &&
+                            currentIsTwitchStream &&
+                            AdPlaylistFilter.isAdFreezeActive() &&
+                            AdPlaylistFilter.isAnyAdHoldActive() -> {
+                            Log.i(TAG, "PlaylistStuckException during active ad freeze; deferring recovery")
+                            scheduleAdHoldRecovery(AD_HOLD_STUCK_RETRY_DELAY_MS)
                         }
 
                         // PlaylistStuckException / PlaylistResetException happen when the player
@@ -2804,6 +2871,7 @@ companion object {
                         // back to live after an ad break. Seek to the live edge and resume.
                         error.cause is HlsPlaylistTracker.PlaylistStuckException ||
                             error.cause is HlsPlaylistTracker.PlaylistResetException -> {
+                            cancelAdHoldRecovery()
                             exoPlayer?.seekToDefaultPosition()
                             exoPlayer?.prepare()
                             exoPlayer?.playWhenReady = true
@@ -2850,6 +2918,7 @@ super.onPlayerError(error)
                     super.onPlaybackStateChanged(playbackState)
                     when (playbackState) {
                         Player.STATE_READY -> {
+    cancelAdHoldRecovery()
     resetTwitchReconnectState()
 }
 Player.STATE_ENDED -> {

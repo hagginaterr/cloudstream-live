@@ -3298,22 +3298,37 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             !meta.contains("cs_twitch_live_dvr=1", ignoreCase = true)
         if (isClip || isCompletedVod) return null
 
+        val sourceMethod = TwitchProxySettings.extractTwitchSourceMethod(extractorLink)
+        val isProxySource = sourceMethod?.startsWith("Proxy:", ignoreCase = true) == true
+        val proxyLabel = sourceMethod
+            ?.let { Regex("""(?i)Proxy:\s*([^(\n&]+)""").find(it)?.groupValues?.getOrNull(1)?.trim() }
+            ?.takeIf { it.isNotBlank() }
+            ?: if (isProxySource) {
+                TwitchProxySettings.getSelectedShortLabel()
+            } else {
+                null
+            }
+
         AdPlaylistFilter.setEnabled(true)
         AdPlaylistFilter.setAdReloadListener {
             val isPreroll = AdPlaylistFilter.isLastAdPreroll()
             val remainingMs = AdPlaylistFilter.getLastAdBreakRemainingMs()
-            // Short midrolls (<= 20s) finish faster on a clean live-frame freeze than a full proxy
-            // reload; always escape prerolls and longer/unknown breaks immediately.
-            if (!isPreroll && remainingMs in 0L..20_000L) {
+            val elapsedMs = AdPlaylistFilter.getLastAdHoldElapsedMs()
+            val removedSegments = AdPlaylistFilter.getLastAdRemovedSegments()
+            // Short midrolls (<= 20s) finish faster on a clean live-frame hold than a full proxy
+            // reload; multi-pod breaks reset remainingMs per ad creative, so also require known
+            // elapsed hold time in 0..19999ms and < 10 removed ad segments.
+            val isShortMidroll = !isPreroll &&
+                remainingMs in 0L..20_000L &&
+                elapsedMs in 0L..19_999L &&
+                removedSegments < 10
+            if (isShortMidroll) {
                 return@setAdReloadListener
             }
-            val label = Regex("""Proxy:\s*([^(\n]+)""")
-                .find(meta)
-                ?.groupValues
-                ?.getOrNull(1)
-                ?.trim()
-                ?: TwitchProxySettings.getSelectedShortLabel()
-            TwitchProxySettings.markProxyAdCooldown(label)
+            if (!isProxySource) {
+                return@setAdReloadListener
+            }
+            proxyLabel?.let { TwitchProxySettings.markProxyAdCooldown(it) }
             TwitchProxySettings.adReloadEscapeHandler?.invoke()
         }
 

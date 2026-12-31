@@ -154,8 +154,9 @@ public final class AdPlaylistFilter {
     private static final Map<String, long[]> AD_BREAKS = new HashMap<>();
     //A pass older than a few refreshes no longer tells where the window is
     private static final long AD_BREAK_FRESH_MS = 15000;
-    //The latest end Twitch declared for a break: what the passes tell about one is logged once
-    private static volatile long breakEndLogged;
+    //The latest end Twitch declared for a break per playlist path: what the passes tell about one
+    //is logged once per playlist
+    private static final Map<String, Long> BREAK_END_LOGGED = new HashMap<>();
 
     //The window slide of a held live edge (see slideWindow), per playlist url
     private static final Map<String, Slide> AD_SLIDES = new HashMap<>();
@@ -238,19 +239,40 @@ public final class AdPlaylistFilter {
     //sessions on them, fast enough to try every one within a single ad break
     private static final long RELOAD_COOLDOWN_MS = 15000;
 
-    //Last seen live segment per media playlist url ({EXTINF line, segment uri}), the source of
-    //the freeze frame playlist when a window becomes all ad content. Keyed by playlist url so
-    //concurrent players (multi view, previews) never freeze on each other's content
-    private static final Map<String, String[]> LIVE_SEGMENTS = new HashMap<>();
+    //Last seen live segment per media playlist url, the source of the freeze frame playlist when a
+    //window becomes all ad content. Keyed by playlist url so concurrent players (multi view,
+    //previews) never freeze on each other's content
+    private static final class LiveSegment {
+
+        final String extInf;
+        final String uri;
+        //Optional fMP4 init segment tag belonging to the live stream (never an ad creative)
+        final String mapTag;
+        //Twitch sequence of this live segment, -1 when unknown
+        final long mediaSequence;
+        //Last live playlist's discontinuity sequence, -1 when absent
+        final long discontinuitySeq;
+        final long savedAt;
+
+        LiveSegment(String extInf, String uri, String mapTag, long mediaSequence, long discontinuitySeq, long savedAt) {
+            this.extInf = extInf;
+            this.uri = uri;
+            this.mapTag = mapTag;
+            this.mediaSequence = mediaSequence;
+            this.discontinuitySeq = discontinuitySeq;
+            this.savedAt = savedAt;
+        }
+    }
+
+    private static final Map<String, LiveSegment> LIVE_SEGMENTS = new HashMap<>();
     //Sessions are few, a size cap with a full clear is enough to drop entries of ended sessions
     private static final int LIVE_SEGMENTS_MAX = 16;
-    //Playlist level tags copied over to a freeze frame playlist; segment level tags and the ad
-    //DATERANGEs are deliberately left out
+    //Playlist level tags copied over to a freeze frame playlist; media sequence is pinned via
+    //AD_NUMBERING, discontinuity sequence comes from the last live pass, and segment level tags /
+    //ad DATERANGEs are deliberately left out
     private static final String[] FREEZE_HEADER_TAGS = {
         "#EXT-X-VERSION:",
-        "#EXT-X-TARGETDURATION:",
-        "#EXT-X-MEDIA-SEQUENCE:",
-        "#EXT-X-DISCONTINUITY-SEQUENCE:"
+        "#EXT-X-TARGETDURATION:"
     };
     private static final String END_LIST_TAG = "#EXT-X-ENDLIST";
 
@@ -320,6 +342,53 @@ public final class AdPlaylistFilter {
     }
 
     /**
+     * Whether any media playlist currently has an active ad hold (within FREEZE_ACTIVE_MS and
+     * FREEZE_EXCUSE_MAX_MS).
+     */
+    public static boolean isAnyAdHoldActive() {
+        return isAnyAdHoldActive(System.currentTimeMillis());
+    }
+
+    static boolean isAnyAdHoldActive(long now) {
+        synchronized (AD_HOLDS) {
+            for (long[] hold : AD_HOLDS.values()) {
+                if (hold != null && now - hold[1] <= FREEZE_ACTIVE_MS && now - hold[0] <= FREEZE_EXCUSE_MAX_MS) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Elapsed duration in ms of the active ad hold for this playlist path, or -1 when no fresh
+     * hold is active.
+     */
+    public static long getAdHoldElapsedMs(String playlistPath) {
+        return getAdHoldElapsedMs(playlistPath, System.currentTimeMillis());
+    }
+
+    static long getAdHoldElapsedMs(String playlistPath, long now) {
+        if (playlistPath == null) return -1;
+
+        synchronized (AD_HOLDS) {
+            long[] hold = AD_HOLDS.get(playlistPath);
+            if (hold == null || now - hold[1] > FREEZE_ACTIVE_MS) return -1;
+
+            return Math.max(0, now - hold[0]);
+        }
+    }
+
+    private static boolean isHoldExpired(String playlistPath, long now) {
+        if (playlistPath == null) return false;
+
+        synchronized (AD_HOLDS) {
+            long[] hold = AD_HOLDS.get(playlistPath);
+            return hold != null && now - hold[1] <= FREEZE_ACTIVE_MS && now - hold[0] > FREEZE_EXCUSE_MAX_MS;
+        }
+    }
+
+    /**
      * Whether this media playlist (its path) is held by a preroll right now: all ads with no live
      * segment ever seen for it. Unlike a midroll hold, the player is not running dry, it would
      * play the ad, so the player side pauses it as soon as it is ready.
@@ -382,6 +451,8 @@ public final class AdPlaylistFilter {
     //fresh session for nothing
     private static volatile long lastAdBreakRemainingMs = -1;
     private static volatile boolean lastAdIsPreroll;
+    private static volatile long lastAdHoldElapsedMs = -1;
+    private static volatile int lastAdRemovedSegments;
 
     public static long getLastAdBreakRemainingMs() {
         return lastAdBreakRemainingMs;
@@ -391,7 +462,22 @@ public final class AdPlaylistFilter {
         return lastAdIsPreroll;
     }
 
-    private static void requestAdReloadIfNeeded(String playlistPath, boolean allAds, boolean holdsLiveEdge, boolean preroll, long now) {
+    public static long getLastAdHoldElapsedMs() {
+        return lastAdHoldElapsedMs;
+    }
+
+    public static int getLastAdRemovedSegments() {
+        return lastAdRemovedSegments;
+    }
+
+    private static void requestAdReloadIfNeeded(
+        String playlistPath,
+        boolean allAds,
+        boolean holdsLiveEdge,
+        boolean preroll,
+        int removedSegments,
+        long now
+    ) {
         if (playlistPath == null || (!allAds && !holdsLiveEdge)) return;
 
         boolean request = false;
@@ -412,7 +498,15 @@ public final class AdPlaylistFilter {
         if (request && listener != null) {
             lastAdBreakRemainingMs = getAdBreakRemainingMs(playlistPath, now);
             lastAdIsPreroll = preroll;
-            Log.i(TAG, "requesting a stream reload to escape ads (remainingMs=" + lastAdBreakRemainingMs + ", preroll=" + preroll + ")");
+            lastAdHoldElapsedMs = getAdHoldElapsedMs(playlistPath, now);
+            lastAdRemovedSegments = removedSegments;
+            Log.i(
+                TAG,
+                "requesting a stream reload to escape ads (remainingMs=" + lastAdBreakRemainingMs
+                    + ", elapsedMs=" + lastAdHoldElapsedMs
+                    + ", removedSegments=" + lastAdRemovedSegments
+                    + ", preroll=" + preroll + ")"
+            );
             listener.onAdReloadRequested();
         }
     }
@@ -465,6 +559,24 @@ public final class AdPlaylistFilter {
 
         synchronized (AD_BREAKS) {
             AD_BREAKS.remove(playlistPath);
+        }
+
+        synchronized (BREAK_END_LOGGED) {
+            BREAK_END_LOGGED.remove(playlistPath);
+        }
+    }
+
+    private static boolean shouldLogBreakEnd(String playlistPath, long breakEndMs) {
+        if (playlistPath == null) return false;
+
+        synchronized (BREAK_END_LOGGED) {
+            Long logged = BREAK_END_LOGGED.get(playlistPath);
+            if (logged != null && breakEndMs <= logged) return false;
+
+            if (BREAK_END_LOGGED.size() >= LIVE_SEGMENTS_MAX) BREAK_END_LOGGED.clear();
+
+            BREAK_END_LOGGED.put(playlistPath, breakEndMs);
+            return true;
         }
     }
 
@@ -596,7 +708,7 @@ public final class AdPlaylistFilter {
             else onAdHoldOver(playlistPath);
 
             onResumeOffset(playlistPath, result.resumeOffsetMs, now);
-            requestAdReloadIfNeeded(playlistPath, result.allAds, result.holdsLiveEdge, result.preroll, now);
+            requestAdReloadIfNeeded(playlistPath, result.allAds, result.holdsLiveEdge, result.preroll, result.removedSegments, now);
 
             return result.playlist != null ? result.playlist : original;
         } catch (Exception e) {
@@ -623,21 +735,28 @@ public final class AdPlaylistFilter {
         //Duration of the live segments before the last ad segment of the window: a player
         //restarting there picks up with the first live segment past the ads
         final long resumeOffsetMs;
+        //Number of ad segments removed during this filter pass
+        final int removedSegments;
 
         FilterResult(byte[] playlist, boolean allAds, boolean holdsLiveEdge) {
-            this(playlist, allAds, holdsLiveEdge, false, 0);
+            this(playlist, allAds, holdsLiveEdge, false, 0, 0);
         }
 
         FilterResult(byte[] playlist, boolean allAds, boolean holdsLiveEdge, boolean preroll) {
-            this(playlist, allAds, holdsLiveEdge, preroll, 0);
+            this(playlist, allAds, holdsLiveEdge, preroll, 0, 0);
         }
 
         FilterResult(byte[] playlist, boolean allAds, boolean holdsLiveEdge, boolean preroll, long resumeOffsetMs) {
+            this(playlist, allAds, holdsLiveEdge, preroll, resumeOffsetMs, 0);
+        }
+
+        FilterResult(byte[] playlist, boolean allAds, boolean holdsLiveEdge, boolean preroll, long resumeOffsetMs, int removedSegments) {
             this.playlist = playlist;
             this.allAds = allAds;
             this.holdsLiveEdge = holdsLiveEdge;
             this.preroll = preroll;
             this.resumeOffsetMs = resumeOffsetMs;
+            this.removedSegments = removedSegments;
         }
     }
 
@@ -659,6 +778,10 @@ public final class AdPlaylistFilter {
         boolean lastSegmentIsAd = false;
         String lastLiveExtInf = null;
         String lastLiveUri = null;
+        String currentMapTag = null;
+        String lastLiveMapTag = null;
+        long lastLiveTrueSequence = -1;
+        boolean seenEndList = false;
         int headLiveSegments = 0;
         long liveMs = 0;
         long livePastAdsMs = 0;
@@ -667,12 +790,16 @@ public final class AdPlaylistFilter {
         //Twitch numbers every segment, ads included. The live ones kept, {number, duration in ms,
         //1 when an ad or a discontinuity of Twitch's own comes ahead of it}, for numberSegments
         long mediaSequence = 0;
+        boolean mediaSequenceParsed = false;
 
         try {
             mediaSequence = Long.parseLong(mediaSequenceOf(lines));
+            mediaSequenceParsed = true;
         } catch (NumberFormatException e) {
             //No usable media sequence, the numbers count from here
         }
+
+        long discontinuitySequence = discontinuitySequenceOf(lines);
 
         //The stitched ad markers of the window, and when the break they declare ends, in Twitch's
         //own dates: how long a freeze on this playlist lasts (see getAdBreakRemainingMs)
@@ -727,15 +854,18 @@ public final class AdPlaylistFilter {
                     //declares the whole pod on its first ad only, the others date their own end
                     long adStartMs = isoDateMs(attributeOf(line, ATTR_START_DATE));
                     if (adStartMs >= 0) {
-                        breakStartMs = Math.max(breakStartMs, adStartMs);
-
                         long adEndMs = adStartMs + attributeMs(line, ATTR_DURATION);
                         String adPosition = attributeOf(line, ATTR_AD_POD_POSITION);
                         if (adPosition == null || adPosition.equals("0")) {
                             adEndMs = Math.max(adEndMs, adStartMs + attributeMs(line, ATTR_AD_POD_FILLED));
                         }
 
-                        breakEndMs = Math.max(breakEndMs, adEndMs);
+                        //Keep start and end from the same DATERANGE so multi-ad pods never mix
+                        //one ad's start with another ad's end when logging
+                        if (adEndMs > breakEndMs) {
+                            breakEndMs = adEndMs;
+                            breakStartMs = adStartMs;
+                        }
                     }
                     continue;
                 } else if (line.contains(MARKER_STREAM_SOURCE)) {
@@ -755,6 +885,10 @@ public final class AdPlaylistFilter {
                 continue;
             }
 
+            if (line.equals(END_LIST_TAG)) {
+                seenEndList = true;
+            }
+
             if (line.startsWith(TAG_PROGRAM_DATE_TIME)) {
                 //Dates the segment that follows it, read here since ad regions drop theirs below
                 segmentDate = line;
@@ -768,6 +902,10 @@ public final class AdPlaylistFilter {
                 (line.startsWith("#EXT-X-PROGRAM-DATE-TIME") || line.startsWith("#EXT-X-BYTERANGE") || line.startsWith("#EXT-X-MAP:"))
             ) {
                 continue;
+            }
+
+            if (line.startsWith("#EXT-X-MAP:")) {
+                currentMapTag = line;
             }
 
             if (line.startsWith("#EXTINF")) {
@@ -815,6 +953,8 @@ public final class AdPlaylistFilter {
                 if (segmentLine != -1) {
                     lastLiveExtInf = line;
                     lastLiveUri = lines[segmentLine].trim();
+                    lastLiveMapTag = currentMapTag;
+                    lastLiveTrueSequence = mediaSequenceParsed ? (mediaSequence + segmentIndex - 1) : -1L;
 
                     liveMs += durationMs;
                     livePastAdsMs += durationMs;
@@ -831,10 +971,17 @@ public final class AdPlaylistFilter {
         }
 
         if (lastLiveUri != null && playlistUrl != null) {
-            synchronized (LIVE_SEGMENTS) {
-                if (LIVE_SEGMENTS.size() >= LIVE_SEGMENTS_MAX) LIVE_SEGMENTS.clear();
+            if (seenEndList) {
+                clearLiveSegment(playlistUrl);
+            } else {
+                synchronized (LIVE_SEGMENTS) {
+                    if (LIVE_SEGMENTS.size() >= LIVE_SEGMENTS_MAX) LIVE_SEGMENTS.clear();
 
-                LIVE_SEGMENTS.put(playlistUrl, new String[] {lastLiveExtInf, lastLiveUri});
+                    LIVE_SEGMENTS.put(
+                        playlistUrl,
+                        new LiveSegment(lastLiveExtInf, lastLiveUri, lastLiveMapTag, lastLiveTrueSequence, discontinuitySequence, now)
+                    );
+                }
             }
         }
 
@@ -859,13 +1006,19 @@ public final class AdPlaylistFilter {
         if (sawStitched || removedSegments > 0) onAdBreak(playlistPath, breakEndMs, edgeMs, now);
         else clearAdBreak(playlistPath);
 
-        if (breakEndMs > breakEndLogged) {
-            breakEndLogged = breakEndMs;
+        if (breakEndMs > 0 && shouldLogBreakEnd(playlistPath, breakEndMs)) {
             String declared = "the break is declared to end " + (breakEndMs - Math.max(breakStartMs, 0)) / 1000 + " s after its start";
-            Log.i(TAG, declared + (breakStartMs < 0 || edgeMs < 0 ? "" : ", the window's end " + (edgeMs - breakStartMs) / 1000 + " s after it"));
+            Log.i(
+                TAG,
+                declared
+                    + (breakStartMs < 0 || edgeMs < 0 ? "" : ", the window's end " + (edgeMs - breakStartMs) / 1000 + " s after it")
+                    + " (removed=" + removedSegments + ")"
+            );
         }
 
         if (removedSegments == 0) {
+            if (seenEndList) clearLiveSegment(playlistUrl);
+
             //No ad content. The window is served as it came, unless a slide still takes segments
             //off its head (those stay out as long as the window holds them, see carrySlide) or the
             //numbering of an earlier break still applies (see numberSegments)
@@ -878,20 +1031,30 @@ public final class AdPlaylistFilter {
                 Log.i(TAG, "carried " + (windowShape.length() - segmentCount(out)) + " slid out segment(s)");
             }
 
-            return new FilterResult(joinLines(numberSegments(playlistUrl, out, keptSegments)), false, false, false, -1);
+            return new FilterResult(joinLines(numberSegments(playlistUrl, out, keptSegments)), false, false, false, -1, 0);
         }
 
         if (!seenKeptSegment) {
             //The whole window is ad content. Freeze on the last live segment seen for this
             //playlist so the player shows a still frame instead of the ad and simply waits out
             //the break; the escape reloads keep running underneath looking for a clean session
-            String[] liveSegment = playlistUrl != null ? getLiveSegment(playlistUrl) : null;
+            LiveSegment liveSegment = playlistUrl != null ? getLiveSegment(playlistUrl) : null;
+
+            if (liveSegment != null && (isHoldExpired(playlistPath, now) || now - liveSegment.savedAt > FREEZE_EXCUSE_MAX_MS)) {
+                Log.i(TAG, "saved live segment expired after hold max duration, clearing freeze state");
+                clearLiveSegment(playlistUrl);
+                liveSegment = null;
+            }
 
             if (liveSegment != null) {
                 Log.i(TAG, "playlist is all ad content, freezing on the last live segment");
+                clearSlide(playlistUrl);
+                Long pinnedSequence = getOrSeedFreezeSequence(playlistUrl, liveSegment);
+                byte[] frozen = freezePlaylist(lines, liveSegment, pinnedSequence);
+                if (seenEndList) clearLiveSegment(playlistUrl);
                 onFreezeServed(now);
 
-                return new FilterResult(freezePlaylist(lines, liveSegment, removedSegments), true, true);
+                return new FilterResult(frozen, true, true, false, 0, removedSegments);
             }
 
             //Nothing live was ever seen for this playlist (a preroll on a brand new session),
@@ -900,7 +1063,7 @@ public final class AdPlaylistFilter {
             //pauses on its first frame and restarts at the live edge once the preroll is over
             Log.i(TAG, "playlist is all ad content with no live segment to freeze on, holding on the preroll");
 
-            return new FilterResult(null, true, true, true);
+            return new FilterResult(null, true, true, true, 0, removedSegments);
         }
 
         //Live content with ads at its end: nothing new arrives until the break is over, so from
@@ -930,7 +1093,7 @@ public final class AdPlaylistFilter {
         //past the ads starts that much earlier for it
         long resumeOffsetMs = liveMs - livePastAdsMs - (durationBeforeMs - segmentsDurationMs(out));
 
-        return new FilterResult(joinLines(out), false, lastSegmentIsAd, false, Math.max(0, resumeOffsetMs));
+        return new FilterResult(joinLines(out), false, lastSegmentIsAd, false, Math.max(0, resumeOffsetMs), removedSegments);
     }
 
     /**
@@ -1430,25 +1593,88 @@ public final class AdPlaylistFilter {
         out.subList(start, end + 1).clear();
     }
 
-    private static String[] getLiveSegment(String playlistUrl) {
+    private static LiveSegment getLiveSegment(String playlistUrl) {
         synchronized (LIVE_SEGMENTS) {
             return LIVE_SEGMENTS.get(playlistUrl);
         }
     }
 
+    private static void clearLiveSegment(String playlistUrl) {
+        if (playlistUrl == null) return;
+
+        synchronized (LIVE_SEGMENTS) {
+            LIVE_SEGMENTS.remove(playlistUrl);
+        }
+    }
+
+    private static long discontinuitySequenceOf(String[] lines) {
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
+                try {
+                    return Long.parseLong(trimmed.substring("#EXT-X-DISCONTINUITY-SEQUENCE:".length()).trim());
+                } catch (NumberFormatException e) {
+                    return -1;
+                }
+            }
+        }
+        return -1;
+    }
+
     /**
-     * Builds the freeze frame playlist: the original's playlist level header tags followed by the
-     * last live segment, repeated on every refresh. The advancing media sequence keeps the player
-     * polling while the repeated segment leaves the decoder with already played content, so the
-     * picture freezes until the original playlist serves live content again.
-     * The single segment takes the number of the window's last segment: during a break Twitch
-     * can keep the media sequence and grow the window instead, and a freeze numbered from the
-     * window start would then never change, so the player reports it stuck and gets reset,
-     * replaying the frozen segment every few seconds.
+     * Returns the media sequence number to pin during an all-ad freeze so it matches the last
+     * served live segment in AD_NUMBERING. If AD_NUMBERING has no history yet (e.g. a clean stream
+     * jumped directly into an all-ad window), seeds it from the last live segment's sequence so
+     * numberSegments() continues strictly monotonically once live returns.
      */
-    private static byte[] freezePlaylist(String[] lines, String[] liveSegment, int windowSegments) {
-        List<String> out = new ArrayList<>(FREEZE_HEADER_TAGS.length + 4);
+    private static Long getOrSeedFreezeSequence(String playlistUrl, LiveSegment liveSegment) {
+        if (playlistUrl == null) {
+            return liveSegment.mediaSequence >= 0 ? liveSegment.mediaSequence : null;
+        }
+
+        synchronized (AD_NUMBERING) {
+            Numbering numbering = AD_NUMBERING.get(playlistUrl);
+            if (numbering != null && numbering.history) {
+                if (!numbering.shifted && !numbering.jumped && liveSegment.mediaSequence > numbering.lastTrue) {
+                    //A prior clean window bypassed numberSegments() while shifted/jumped were false;
+                    //re-seed from the latest live segment so the freeze never regresses sequences
+                    numbering = new Numbering();
+                    numbering.range(liveSegment.mediaSequence, 0);
+                    numbering.lastTrue = liveSegment.mediaSequence;
+                    numbering.lastNumber = liveSegment.mediaSequence;
+                    numbering.history = true;
+                    AD_NUMBERING.put(playlistUrl, numbering);
+                }
+                numbering.jumped = true;
+                return numbering.lastNumber;
+            }
+
+            if (liveSegment.mediaSequence < 0) return null;
+
+            if (AD_NUMBERING.size() >= LIVE_SEGMENTS_MAX) AD_NUMBERING.clear();
+
+            numbering = new Numbering();
+            numbering.range(liveSegment.mediaSequence, 0);
+            numbering.lastTrue = liveSegment.mediaSequence;
+            numbering.lastNumber = liveSegment.mediaSequence;
+            numbering.history = true;
+            numbering.jumped = true;
+            AD_NUMBERING.put(playlistUrl, numbering);
+            return liveSegment.mediaSequence;
+        }
+    }
+
+    /**
+     * Builds the freeze frame playlist: playlist-level header tags followed by the last live
+     * segment, with #EXT-X-MEDIA-SEQUENCE pinned to AD_NUMBERING's last served number (or the
+     * unbumped sequence when unavailable) and the last live #EXT-X-DISCONTINUITY-SEQUENCE /
+     * #EXT-X-MAP preserved. Pinning the sequence prevents both BehindLiveWindowException loops
+     * during the freeze and backwards-sequence PlaylistResetException when live returns.
+     */
+    private static byte[] freezePlaylist(String[] lines, LiveSegment liveSegment, Long pinnedSequence) {
+        List<String> out = new ArrayList<>(FREEZE_HEADER_TAGS.length + 6);
         boolean endList = false;
+        boolean wroteMediaSequence = false;
 
         out.add("#EXTM3U");
 
@@ -1456,6 +1682,14 @@ public final class AdPlaylistFilter {
             String trimmed = line.trim();
 
             if (trimmed.equals(END_LIST_TAG)) endList = true;
+
+            if (trimmed.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                if (!wroteMediaSequence) {
+                    out.add(pinnedSequence != null ? "#EXT-X-MEDIA-SEQUENCE:" + pinnedSequence : trimmed);
+                    wroteMediaSequence = true;
+                }
+                continue;
+            }
 
             for (String tag : FREEZE_HEADER_TAGS) {
                 if (trimmed.startsWith(tag)) {
@@ -1465,10 +1699,20 @@ public final class AdPlaylistFilter {
             }
         }
 
-        if (windowSegments > 1) bumpMediaSequence(out, windowSegments - 1);
+        if (!wroteMediaSequence && pinnedSequence != null) {
+            out.add("#EXT-X-MEDIA-SEQUENCE:" + pinnedSequence);
+        }
 
-        out.add(liveSegment[0]);
-        out.add(liveSegment[1]);
+        if (liveSegment.discontinuitySeq >= 0) {
+            out.add("#EXT-X-DISCONTINUITY-SEQUENCE:" + liveSegment.discontinuitySeq);
+        }
+
+        if (liveSegment.mapTag != null) {
+            out.add(liveSegment.mapTag);
+        }
+
+        out.add(liveSegment.extInf);
+        out.add(liveSegment.uri);
 
         //The stream ended during the break: keep the end mark so the player ends normally
         //instead of waiting on the freeze for live content that will never come
@@ -1548,25 +1792,4 @@ public final class AdPlaylistFilter {
         return builder.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    /**
-     * Segments dropped from the head of the window shift the playlist's first segment, the media
-     * sequence must follow so the player's segment indexing stays consistent across refreshes.
-     */
-    private static void bumpMediaSequence(List<String> lines, int removedAtHead) {
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-
-            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-                try {
-                    long sequence = Long.parseLong(line.substring(line.indexOf(':') + 1).trim());
-
-                    lines.set(i, "#EXT-X-MEDIA-SEQUENCE:" + (sequence + removedAtHead));
-                } catch (NumberFormatException e) {
-                    Log.e(TAG, "invalid media sequence line " + line);
-                }
-
-                return;
-            }
-        }
-    }
 }
