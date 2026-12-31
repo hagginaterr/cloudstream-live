@@ -1859,11 +1859,7 @@ private fun normalizeChannel(value: String): String {
     }
 
     private fun containsStitchedAdMarker(playlistBody: String): Boolean {
-        val lower = playlistBody.lowercase()
-        return lower.contains("stitched-ad") ||
-            lower.contains("x-tv-twitch-ad") ||
-            lower.contains("amazon-adsystem") ||
-            (lower.contains("#ext-x-daterange") && lower.contains("twitch-ad"))
+        return TwitchWarmBackupManager.containsAdMarkers(playlistBody)
     }
 
     private suspend fun buildExperimentalLinks(
@@ -1965,7 +1961,41 @@ private fun normalizeChannel(value: String): String {
         val cleanLogin = normalizeChannel(channelLogin)
         if (cleanLogin.isBlank()) return null
 
-        // 1. Try non-cooled-down proxies (ordered with low-ad-fill regions first).
+        // 0. Instant hit: an already-warm clean backup session opened before the break started.
+        TwitchWarmBackupManager.takeCleanBackup(cleanLogin)?.let { (warmUrl, warmLabel) ->
+            val method = "Warm $warmLabel (escape)"
+            val link = newExtractorLink(name, "$name $warmLabel", warmUrl) {
+                this.type = ExtractorLinkType.M3U8
+                this.quality = getQualityFromName("auto")
+                this.referer = "https://www.twitch.tv/"
+                this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                this.extractorData = buildString {
+                    append("cs_twitch_channel=").append(encode(cleanLogin))
+                    append("&cs_twitch_source_method=").append(encode(method))
+                }
+            }
+            return link to method
+        }
+
+        // 1. Cold-probe ad-skipper-for-twitch's tested playerType/platform ladder with random X-Device-Id.
+        for (candidate in TwitchWarmBackupManager.ESCAPE_CANDIDATES) {
+            val session = TwitchWarmBackupManager.openCandidate(cleanLogin, candidate) ?: continue
+            if (!session.isClean) continue
+            val method = "Twitch ${candidate.label} (escape)"
+            val link = newExtractorLink(name, "$name ${candidate.label}", session.masterUrl) {
+                this.type = ExtractorLinkType.M3U8
+                this.quality = getQualityFromName("auto")
+                this.referer = "https://www.twitch.tv/"
+                this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                this.extractorData = buildString {
+                    append("cs_twitch_channel=").append(encode(cleanLogin))
+                    append("&cs_twitch_source_method=").append(encode(method))
+                }
+            }
+            return link to method
+        }
+
+        // 2. Try non-cooled-down proxies (ordered with low-ad-fill regions first).
         val proxyCandidates = TwitchProxySettings.orderedExperimentalProxyCandidates(cleanLogin)
         for ((label, proxyUrl) in proxyCandidates.take(5)) {
             val masterBody = fetchProxyPlaylistTextRaw(proxyUrl)
@@ -1989,7 +2019,7 @@ private fun normalizeChannel(value: String): String {
             return link to method
         }
 
-        // 2. Fallback: vaft-style alternate player types ("embed", "autoplay").
+        // 3. Final fallback: classic embed / autoplay tokens.
         for (playerType in listOf("embed", "autoplay")) {
             val token = fetchTwitchLivePlaybackToken(cleanLogin, playerType = playerType) ?: continue
             val masterUrl = twitchLiveMasterPlaylistUrl(cleanLogin, token)

@@ -2996,6 +2996,7 @@ override fun showMirrorsDialogue() {
     }
 
     override fun onDestroy() {
+        recloudstream.twitchlivefavorites.TwitchWarmBackupManager.stop()
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = null
         recloudstream.twitchlivefavorites.AdPlaylistFilter.setAdReloadListener(null)
         phoneTwitchPlayerController?.release()
