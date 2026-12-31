@@ -254,15 +254,31 @@ class CS3IPlayer : IPlayer {
             adHoldRecoveryPending = false
             val player = exoPlayer ?: return
             if (!currentIsTwitchStream) return
-            if (AdPlaylistFilter.isAnyAdHoldActive()) {
-                // Still held on an ad hold — keep polling gently instead of looping prepare().
+            val isStopped = player.playbackState == Player.STATE_IDLE ||
+                player.playbackState == Player.STATE_ENDED
+            if (!isStopped && AdPlaylistFilter.isAnyAdHoldActive()) {
+                // Player is still alive and polling the playlist during an active ad hold.
                 scheduleAdHoldRecovery(AD_HOLD_STUCK_RETRY_DELAY_MS)
                 return
             }
-            Log.i(TAG, "Recovering Twitch live playback after ad hold")
+            // When the player is in STATE_IDLE (e.g. after PlaylistStuckException), it stops
+            // fetching the HLS playlist completely — so isAnyAdHoldActive() would stay stuck true
+            // until FREEZE_ACTIVE_MS (10s) expires even if the ad already ended. Re-prepare now
+            // so the playlist is polled again immediately while keep_content_on_player_reset holds
+            // the last live frame.
+            Log.i(TAG, "Recovering Twitch live playback after ad hold (state=${player.playbackState}, holdActive=${AdPlaylistFilter.isAnyAdHoldActive()})")
+            if (!AdPlaylistFilter.isAnyAdHoldActive()) {
+                recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler?.invoke(
+                    false,
+                    -1L,
+                    false,
+                )
+            }
             player.seekToDefaultPosition()
             player.prepare()
-            player.playWhenReady = true
+            if (isPlaying) {
+                player.playWhenReady = true
+            }
         }
     }
 
@@ -284,19 +300,26 @@ class CS3IPlayer : IPlayer {
         }
         AdPlaylistFilter.setAdHoldListener {
             twitchLivePlayerHandler.post {
-                if (exoPlayer == null) return@post
+                val player = exoPlayer ?: return@post
                 val active = AdPlaylistFilter.isAnyAdHoldActive()
                 recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler?.invoke(
                     active,
                     AdPlaylistFilter.getLastAdBreakRemainingMs(),
                     AdPlaylistFilter.isLastAdPreroll(),
                 )
-                if (!active && adHoldRecoveryPending) {
+                if (!active) {
+                    val hadPending = adHoldRecoveryPending
                     cancelAdHoldRecovery()
-                    Log.i(TAG, "Ad hold ended; resuming live edge")
-                    exoPlayer?.let { player ->
+                    val isStopped = player.playbackState == Player.STATE_IDLE ||
+                        player.playbackState == Player.STATE_ENDED
+                    if (hadPending || isStopped) {
+                        Log.i(TAG, "Ad hold ended; resuming live edge (state=${player.playbackState})")
                         player.seekToDefaultPosition()
                         player.prepare()
+                        if (isPlaying) {
+                            player.playWhenReady = true
+                        }
+                    } else if (isPlaying && !player.playWhenReady) {
                         player.playWhenReady = true
                     }
                 }
@@ -2926,6 +2949,13 @@ super.onPlayerError(error)
                         Player.STATE_READY -> {
     cancelAdHoldRecovery()
     resetTwitchReconnectState()
+    if (currentIsTwitchStream && !AdPlaylistFilter.isAnyAdHoldActive()) {
+        recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler?.invoke(
+            false,
+            -1L,
+            false,
+        )
+    }
 }
 Player.STATE_ENDED -> {
     if (maybeReconnectTwitchStream(context)) return
