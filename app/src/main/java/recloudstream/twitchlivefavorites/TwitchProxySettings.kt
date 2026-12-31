@@ -68,7 +68,7 @@ object TwitchProxySettings {
     val presets: List<TwitchProxyPreset> = listOf(
         TwitchProxyPreset(
             id = PRESET_NADEKO,
-            label = "Nadeko (default)",
+            label = "Nadeko",
             urlTemplate = "https://twitch.nadeko.net",
         ),
         TwitchProxyPreset(
@@ -83,7 +83,7 @@ object TwitchProxySettings {
         ),
         TwitchProxyPreset(
             id = PRESET_LUMINOUS_AS,
-            label = "Luminous AS",
+            label = "Luminous AS (default)",
             urlTemplate = "https://as.luminous.dev",
         ),
         TwitchProxyPreset(
@@ -171,7 +171,7 @@ object TwitchProxySettings {
             val custom = getCustomUrl(context)
             return if (custom.isNotBlank()) "Custom: $custom" else "Custom URL (not set)"
         }
-        return presets.firstOrNull { it.id == presetId }?.label ?: "Nadeko (default)"
+        return presets.firstOrNull { it.id == presetId }?.label ?: "Luminous AS (default)"
     }
 
     fun getSelectedShortLabel(context: Context? = CloudStreamApp.context): String {
@@ -242,7 +242,7 @@ object TwitchProxySettings {
 
         val base = trimmed.trimEnd('/')
         val fastBread = if (includeFastBread) "&fast_bread=true" else ""
-        return "$base/live/$cleanLogin?allow_source=true&allow_audio_only=true$fastBread"
+        return "$base/live/$cleanLogin?allow_source=true&allow_audio_only=true&allow_spectre=false$fastBread&type=any&player=twitchweb"
     }
 
     /**
