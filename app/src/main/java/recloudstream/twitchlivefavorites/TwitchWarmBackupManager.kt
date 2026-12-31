@@ -63,7 +63,7 @@ object TwitchWarmBackupManager {
     private const val TWITCH_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
     private const val TWITCH_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    private const val WARM_START_DELAY_MS = 3_000L
+    private const val WARM_START_DELAY_MS = 0L
     private const val WARM_KEEP_ALIVE_MS = 10_000L
     private const val MAX_CONSECUTIVE_ERRORS = 2
     private const val CLEAN_MAX_AGE_MS = 25_000L

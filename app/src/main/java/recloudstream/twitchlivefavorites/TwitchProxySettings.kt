@@ -37,20 +37,13 @@ object TwitchProxySettings {
 
     const val PRESET_NONE = "none"
     const val PRESET_NADEKO = "nadeko"
-    const val PRESET_LUMINOUS_EU = "luminous_eu"
-    const val PRESET_LUMINOUS_EU2 = "luminous_eu2"
     const val PRESET_LUMINOUS_AS = "luminous_as"
     const val PRESET_PERFPROD_LB_AS = "perfprod_lb_as"
-    const val PRESET_PERFPROD_LB_EU = "perfprod_lb_eu"
-    const val PRESET_PERFPROD_LB_EU2 = "perfprod_lb_eu2"
-    const val PRESET_PERFPROD_LB_EU3 = "perfprod_lb_eu3"
-    const val PRESET_PERFPROD_LB_EU4 = "perfprod_lb_eu4"
-    const val PRESET_PERFPROD_LB_EU5 = "perfprod_lb_eu5"
     const val PRESET_PERFPROD_LB_NA = "perfprod_lb_na"
     const val PRESET_PERFPROD_LB_SA = "perfprod_lb_sa"
     const val PRESET_CUSTOM = "custom"
 
-    const val DEFAULT_PRESET = PRESET_NADEKO
+    const val DEFAULT_PRESET = PRESET_LUMINOUS_AS
 
     private const val TWITCH_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
     private const val TEST_USER_AGENT =
@@ -67,21 +60,6 @@ object TwitchProxySettings {
 
     val presets: List<TwitchProxyPreset> = listOf(
         TwitchProxyPreset(
-            id = PRESET_NADEKO,
-            label = "Nadeko",
-            urlTemplate = "https://twitch.nadeko.net",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_LUMINOUS_EU,
-            label = "Luminous EU",
-            urlTemplate = "https://eu.luminous.dev",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_LUMINOUS_EU2,
-            label = "Luminous EU2",
-            urlTemplate = "https://eu2.luminous.dev",
-        ),
-        TwitchProxyPreset(
             id = PRESET_LUMINOUS_AS,
             label = "Luminous AS (default)",
             urlTemplate = "https://as.luminous.dev",
@@ -92,29 +70,9 @@ object TwitchProxySettings {
             urlTemplate = "https://lb-as.cdn-perfprod.com",
         ),
         TwitchProxyPreset(
-            id = PRESET_PERFPROD_LB_EU,
-            label = "Perfprod LB-EU",
-            urlTemplate = "https://lb-eu.cdn-perfprod.com",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_PERFPROD_LB_EU2,
-            label = "Perfprod LB-EU2",
-            urlTemplate = "https://lb-eu2.cdn-perfprod.com",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_PERFPROD_LB_EU3,
-            label = "Perfprod LB-EU3",
-            urlTemplate = "https://lb-eu3.cdn-perfprod.com",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_PERFPROD_LB_EU4,
-            label = "Perfprod LB-EU4",
-            urlTemplate = "https://lb-eu4.cdn-perfprod.com",
-        ),
-        TwitchProxyPreset(
-            id = PRESET_PERFPROD_LB_EU5,
-            label = "Perfprod LB-EU5",
-            urlTemplate = "https://lb-eu5.cdn-perfprod.com",
+            id = PRESET_NADEKO,
+            label = "Nadeko",
+            urlTemplate = "https://twitch.nadeko.net",
         ),
         TwitchProxyPreset(
             id = PRESET_PERFPROD_LB_NA,
@@ -271,6 +229,9 @@ object TwitchProxySettings {
 
     @Volatile
     var adReloadEscapeHandler: (() -> Unit)? = null
+
+    @Volatile
+    var adHoldStatusHandler: ((active: Boolean, remainingMs: Long, isPreroll: Boolean) -> Unit)? = null
 
     fun markProxyAdCooldown(shortLabel: String?) {
         val key = shortLabel?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return

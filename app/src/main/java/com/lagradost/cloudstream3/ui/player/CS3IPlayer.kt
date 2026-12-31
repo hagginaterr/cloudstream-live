@@ -285,7 +285,13 @@ class CS3IPlayer : IPlayer {
         AdPlaylistFilter.setAdHoldListener {
             twitchLivePlayerHandler.post {
                 if (exoPlayer == null) return@post
-                if (!AdPlaylistFilter.isAnyAdHoldActive() && adHoldRecoveryPending) {
+                val active = AdPlaylistFilter.isAnyAdHoldActive()
+                TwitchProxySettings.adHoldStatusHandler?.invoke(
+                    active,
+                    AdPlaylistFilter.getLastAdBreakRemainingMs(),
+                    AdPlaylistFilter.isLastAdPreroll(),
+                )
+                if (!active && adHoldRecoveryPending) {
                     cancelAdHoldRecovery()
                     Log.i(TAG, "Ad hold ended; resuming live edge")
                     exoPlayer?.let { player ->

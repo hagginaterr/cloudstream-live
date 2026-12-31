@@ -15,6 +15,7 @@ import android.text.Spanned
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
+import android.graphics.Color
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.ArrayAdapter
@@ -1737,6 +1738,113 @@ private fun renderTwitchPlayerChatMessages(
         }
     }
 
+    private var adStatusBanner: TextView? = null
+    private val adStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var adHoldActive = false
+    private var adHoldProbing = false
+    private var adHoldExhausted = false
+    private var adHoldPreroll = false
+    private var adHoldDeadlineMs = 0L
+    private var adSwitchedBannerUntilMs = 0L
+
+    private val adStatusHideRunnable = Runnable {
+        adStatusBanner?.isVisible = false
+    }
+
+    private val adStatusTickRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isAdded || view == null || !adHoldActive || adHoldProbing) return
+            showAdStatusBanner(formatAdHoldMessage())
+            adStatusHandler.postDelayed(this, 1_000L)
+        }
+    }
+
+    private fun dpToPx(dp: Float): Int {
+        val density = resources.displayMetrics.density
+        return (dp * density + 0.5f).toInt()
+    }
+
+    private fun ensureAdStatusBanner(): TextView? {
+        val existing = adStatusBanner
+        if (existing != null && existing.parent != null) return existing
+        val root = binding?.playerBackground ?: return null
+        val ctx = context ?: return null
+        val isTv = isLayout(TV or EMULATOR)
+        val banner = TextView(ctx).apply {
+            id = View.generateViewId()
+            setTextColor(Color.WHITE)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (isTv) 16f else 13f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = android.view.Gravity.CENTER
+            isFocusable = false
+            isClickable = false
+            isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            setPadding(dpToPx(16f), dpToPx(8f), dpToPx(16f), dpToPx(8f))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = dpToPx(20f).toFloat()
+                setColor(Color.parseColor("#D914141A"))
+                setStroke(dpToPx(1.5f), Color.parseColor("#A970FF"))
+            }
+            elevation = dpToPx(24f).toFloat()
+            visibility = View.GONE
+        }
+        val params = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.WRAP_CONTENT,
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            topMargin = dpToPx(if (isTv) 28f else 48f)
+        }
+        root.addView(banner, params)
+        adStatusBanner = banner
+        return banner
+    }
+
+    private fun formatAdHoldMessage(): String {
+        val remSec = if (adHoldDeadlineMs > 0L) {
+            ((adHoldDeadlineMs - android.os.SystemClock.elapsedRealtime() + 999L) / 1_000L)
+                .coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        val prefix = if (adHoldPreroll) "Pre-roll ad" else "Ad break"
+        return when {
+            adHoldExhausted && remSec > 0L -> "$prefix — waiting for stream (~${remSec}s left)…"
+            adHoldExhausted -> "$prefix — waiting for stream to resume…"
+            remSec > 0L -> "$prefix — skipping (~${remSec}s left)…"
+            else -> "$prefix — skipping…"
+        }
+    }
+
+    private fun showAdStatusBanner(message: String, autoHideMs: Long = 0L) {
+        val banner = ensureAdStatusBanner() ?: return
+        adStatusHandler.removeCallbacks(adStatusHideRunnable)
+        banner.text = message
+        banner.isVisible = true
+        banner.bringToFront()
+        if (autoHideMs > 0L) {
+            adStatusHandler.postDelayed(adStatusHideRunnable, autoHideMs)
+        }
+    }
+
+    private fun clearAdStatusBanner() {
+        adStatusHandler.removeCallbacks(adStatusHideRunnable)
+        adStatusHandler.removeCallbacks(adStatusTickRunnable)
+        adHoldActive = false
+        adHoldProbing = false
+        adHoldExhausted = false
+        adHoldPreroll = false
+        adHoldDeadlineMs = 0L
+        adSwitchedBannerUntilMs = 0L
+        adStatusBanner?.let { banner ->
+            (banner.parent as? ViewGroup)?.removeView(banner)
+        }
+        adStatusBanner = null
+    }
+
     private var phoneTwitchPlayerController: PhoneTwitchPlayerController? = null
 
     private fun ensurePhoneTwitchPlayerController(): PhoneTwitchPlayerController? {
@@ -2998,7 +3106,9 @@ override fun showMirrorsDialogue() {
     override fun onDestroy() {
         recloudstream.twitchlivefavorites.TwitchWarmBackupManager.stop()
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = null
+        recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler = null
         recloudstream.twitchlivefavorites.AdPlaylistFilter.setAdReloadListener(null)
+        clearAdStatusBanner()
         phoneTwitchPlayerController?.release()
         phoneTwitchPlayerController = null
         ResultFragment.updateUI()
@@ -3572,6 +3682,34 @@ override fun showMirrorsDialogue() {
         }
         var lastAdEscapeMs = 0L
         var adEscapeInFlight = false
+        recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler = { active, remainingMs, isPreroll ->
+            activity?.runOnUiThread {
+                if (!isAdded || view == null) return@runOnUiThread
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (active) {
+                    adHoldActive = true
+                    adHoldPreroll = isPreroll
+                    if (remainingMs > 0L) {
+                        adHoldDeadlineMs = now + remainingMs
+                    }
+                    if (!adHoldProbing) {
+                        showAdStatusBanner(formatAdHoldMessage())
+                        adStatusHandler.removeCallbacks(adStatusTickRunnable)
+                        adStatusHandler.postDelayed(adStatusTickRunnable, 1_000L)
+                    }
+                } else {
+                    val wasActive = adHoldActive
+                    adHoldActive = false
+                    adHoldProbing = false
+                    adHoldExhausted = false
+                    adHoldDeadlineMs = 0L
+                    adStatusHandler.removeCallbacks(adStatusTickRunnable)
+                    if (wasActive && now >= adSwitchedBannerUntilMs) {
+                        showAdStatusBanner("Ad break ended — resuming stream", autoHideMs = 2_500L)
+                    }
+                }
+            }
+        }
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = {
             activity?.runOnUiThread {
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -3599,6 +3737,10 @@ override fun showMirrorsDialogue() {
 
                 adEscapeInFlight = true
                 lastAdEscapeMs = now
+                adHoldProbing = true
+                adHoldExhausted = false
+                adStatusHandler.removeCallbacks(adStatusTickRunnable)
+                showAdStatusBanner("Ad break — trying backup source…")
                 android.util.Log.i("TwizzleAdEscape", "handler start probe channel=$channelLogin")
                 ioSafe {
                     val escaped = try {
@@ -3610,17 +3752,28 @@ override fun showMirrorsDialogue() {
                     }
                     activity?.runOnUiThread {
                         adEscapeInFlight = false
+                        adHoldProbing = false
                         if (!isAdded || view == null) {
                             android.util.Log.i("TwizzleAdEscape", "handler done: detached")
                             return@runOnUiThread
                         }
                         if (escaped == null) {
                             android.util.Log.i("TwizzleAdEscape", "handler done: no clean backup found")
+                            adHoldExhausted = true
+                            if (adHoldActive) {
+                                showAdStatusBanner(formatAdHoldMessage())
+                                adStatusHandler.removeCallbacks(adStatusTickRunnable)
+                                adStatusHandler.postDelayed(adStatusTickRunnable, 1_000L)
+                            } else {
+                                showAdStatusBanner("Ad break — no clean backup found", autoHideMs = 3_000L)
+                            }
                             return@runOnUiThread
                         }
                         val (cleanLink, method) = escaped
                         android.util.Log.i("TwizzleAdEscape", "handler SWAP -> $method")
-                        showToast("Ad break — switched to $method", Toast.LENGTH_SHORT)
+                        adHoldExhausted = false
+                        adSwitchedBannerUntilMs = android.os.SystemClock.elapsedRealtime() + 3_500L
+                        showAdStatusBanner("Ad skipped — switched to $method", autoHideMs = 3_500L)
                         currentSelectedLink = cleanLink to null
                         loadLink(cleanLink to null, true)
                     }
