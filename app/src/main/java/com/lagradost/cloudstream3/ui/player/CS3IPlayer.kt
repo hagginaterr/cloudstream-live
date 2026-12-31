@@ -2796,14 +2796,17 @@ companion object {
                             // Re-initialize player at the current live window default position.
                             exoPlayer?.seekToDefaultPosition()
                             exoPlayer?.prepare()
+                            exoPlayer?.playWhenReady = true
                         }
 
-                        // PlaylistStuckException usually happens when the player position is ahead of the live window.
-                        // Seek to the default location in that case
-                        error.cause is HlsPlaylistTracker.PlaylistStuckException -> {
-                            // Let Media3 choose the current live-window default position.
+                        // PlaylistStuckException / PlaylistResetException happen when the player
+                        // position drifts outside the live window or when AdPlaylistFilter jumps
+                        // back to live after an ad break. Seek to the live edge and resume.
+                        error.cause is HlsPlaylistTracker.PlaylistStuckException ||
+                            error.cause is HlsPlaylistTracker.PlaylistResetException -> {
                             exoPlayer?.seekToDefaultPosition()
                             exoPlayer?.prepare()
+                            exoPlayer?.playWhenReady = true
                         }
 
 
