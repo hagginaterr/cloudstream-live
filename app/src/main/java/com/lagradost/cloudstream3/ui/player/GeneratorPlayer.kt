@@ -1548,12 +1548,7 @@ private fun renderTwitchPlayerChatMessages(
             error != null && messages.isEmpty() -> {
                 addTwitchPlayerChatPlaceholder(container, error)
             }
-            messages.isEmpty() -> {
-                addTwitchPlayerChatPlaceholder(
-                    container,
-                    "No recent chat yet. Long-press the chat button to move this overlay.",
-                )
-            }
+            messages.isEmpty() -> Unit
             else -> {
                 val shownMessages = messages.takeLast(twitchPlayerChatMaxMessages())
                 shownMessages.forEach { message ->
