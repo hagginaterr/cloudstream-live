@@ -1718,7 +1718,10 @@ private fun normalizeChannel(value: String): String {
             ?.takeIf { it.value.isNotBlank() && it.signature.isNotBlank() }
     }
 
-    private suspend fun fetchTwitchLivePlaybackToken(channelLogin: String): TwitchPlaybackAccessToken? {
+    private suspend fun fetchTwitchLivePlaybackToken(
+        channelLogin: String,
+        playerType: String = "site",
+    ): TwitchPlaybackAccessToken? {
         val cleanLogin = normalizeChannel(channelLogin)
         if (cleanLogin.isBlank()) return null
 
@@ -1744,7 +1747,7 @@ private fun normalizeChannel(value: String): String {
                     "login" to cleanLogin,
                     "isVod" to false,
                     "vodID" to "",
-                    "playerType" to "site",
+                    "playerType" to playerType,
                 ),
             ),
         ) ?: return null
@@ -1947,6 +1950,71 @@ private fun normalizeChannel(value: String): String {
             )
         }
         return links to "Proxy: ${TwitchProxySettings.getSelectedShortLabel()}"
+    }
+
+    /**
+     * Background midroll escape ladder inspired by TwitchAdSolutions (vaft) + PurpleTV:
+     * probes non-cooled-down proxies first (preferring low-ad-fill regions like Luminous AS /
+     * Perfprod LB-AS), then tries direct Twitch GQL tokens with `playerType = "embed"` and
+     * `"autoplay"`, returning only the first candidate whose child media playlist contains NO
+     * stitched ad markers.
+     */
+    suspend fun fetchTwitchAdEscapeLink(
+        channelLogin: String,
+    ): Pair<ExtractorLink, String>? {
+        val cleanLogin = normalizeChannel(channelLogin)
+        if (cleanLogin.isBlank()) return null
+
+        // 1. Try non-cooled-down proxies (ordered with low-ad-fill regions first).
+        val proxyCandidates = TwitchProxySettings.orderedExperimentalProxyCandidates(cleanLogin)
+        for ((label, proxyUrl) in proxyCandidates.take(5)) {
+            val masterBody = fetchProxyPlaylistTextRaw(proxyUrl)
+                ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
+                ?: continue
+            val childUrl = firstChildPlaylistUrl(proxyUrl, masterBody) ?: continue
+            val childBody = fetchProxyPlaylistTextRaw(childUrl) ?: continue
+            if (containsStitchedAdMarker(childBody)) continue
+
+            val method = "Proxy: $label (escape)"
+            val link = newExtractorLink(name, "$name Auto", proxyUrl) {
+                this.type = ExtractorLinkType.M3U8
+                this.quality = getQualityFromName("auto")
+                this.referer = ""
+                this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                this.extractorData = buildString {
+                    append("cs_twitch_channel=").append(encode(cleanLogin))
+                    append("&cs_twitch_source_method=").append(encode(method))
+                }
+            }
+            return link to method
+        }
+
+        // 2. Fallback: vaft-style alternate player types ("embed", "autoplay").
+        for (playerType in listOf("embed", "autoplay")) {
+            val token = fetchTwitchLivePlaybackToken(cleanLogin, playerType = playerType) ?: continue
+            val masterUrl = twitchLiveMasterPlaylistUrl(cleanLogin, token)
+            val masterBody = fetchProxyPlaylistTextRaw(masterUrl)
+                ?.takeIf { it.contains("#EXTM3U", ignoreCase = true) }
+                ?: continue
+            val childUrl = firstChildPlaylistUrl(masterUrl, masterBody) ?: continue
+            val childBody = fetchProxyPlaylistTextRaw(childUrl) ?: continue
+            if (containsStitchedAdMarker(childBody)) continue
+
+            val method = "Twitch $playerType (escape)"
+            val link = newExtractorLink(name, "$name $playerType", masterUrl) {
+                this.type = ExtractorLinkType.M3U8
+                this.quality = getQualityFromName("auto")
+                this.referer = "https://www.twitch.tv/"
+                this.headers = mapOf("User-Agent" to twitchWebUserAgent)
+                this.extractorData = buildString {
+                    append("cs_twitch_channel=").append(encode(cleanLogin))
+                    append("&cs_twitch_source_method=").append(encode(method))
+                }
+            }
+            return link to method
+        }
+
+        return null
     }
 
     private fun twitchVodMasterPlaylistQuery(token: TwitchPlaybackAccessToken): String {
@@ -3325,10 +3393,9 @@ private suspend fun channelLoadResponse(url: String): LoadResponse {
             if (isShortMidroll) {
                 return@setAdReloadListener
             }
-            if (!isProxySource) {
-                return@setAdReloadListener
+            if (isProxySource) {
+                proxyLabel?.let { TwitchProxySettings.markProxyAdCooldown(it) }
             }
-            proxyLabel?.let { TwitchProxySettings.markProxyAdCooldown(it) }
             TwitchProxySettings.adReloadEscapeHandler?.invoke()
         }
 

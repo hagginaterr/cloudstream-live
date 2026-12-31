@@ -3570,33 +3570,36 @@ override fun showMirrorsDialogue() {
             null
         }
         var lastAdEscapeMs = 0L
+        var adEscapeInFlight = false
         recloudstream.twitchlivefavorites.TwitchProxySettings.adReloadEscapeHandler = {
             activity?.runOnUiThread {
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (!isAdded || view == null || (now - lastAdEscapeMs) < 15_000L) return@runOnUiThread
-                if (!recloudstream.twitchlivefavorites.TwitchProxySettings.isExperimentalAdBlockEnabled()) {
+                if (!isAdded || view == null || adEscapeInFlight || (now - lastAdEscapeMs) < 15_000L) {
                     return@runOnUiThread
                 }
-                val sourceMethod = recloudstream.twitchlivefavorites.TwitchProxySettings
-                    .extractTwitchSourceMethod(currentSelectedLink?.first)
-                if (sourceMethod?.startsWith("Proxy:", ignoreCase = true) != true) {
-                    return@runOnUiThread
-                }
-                val currentProxyLabel = Regex("""(?i)Proxy:\s*([^(\n&]+)""")
-                    .find(sourceMethod)
-                    ?.groupValues
-                    ?.getOrNull(1)
-                    ?.trim()
-                if (!recloudstream.twitchlivefavorites.TwitchProxySettings
-                        .hasAlternativeProxyCandidate(currentProxyLabel, context)
-                ) {
-                    return@runOnUiThread
-                }
+                val currentLink = currentSelectedLink?.first
+                val channelLogin = currentLink?.let {
+                    recloudstream.twitchlivefavorites.TwitchLiveChat.extractChannelLoginFromLink(it)
+                }?.takeIf { it.isNotBlank() } ?: return@runOnUiThread
+
+                adEscapeInFlight = true
                 lastAdEscapeMs = now
-                showToast("Ad break — switching proxy…", Toast.LENGTH_SHORT)
-                isPlayerActive.set(false)
-                viewModel.forceClearCache = true
-                viewModel.loadLinks()
+                ioSafe {
+                    val escaped = try {
+                        recloudstream.twitchlivefavorites.TwitchApiLiveFavoritesProvider()
+                            .fetchTwitchAdEscapeLink(channelLogin)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    activity?.runOnUiThread {
+                        adEscapeInFlight = false
+                        if (!isAdded || view == null || escaped == null) return@runOnUiThread
+                        val (cleanLink, method) = escaped
+                        showToast("Ad break — switched to $method", Toast.LENGTH_SHORT)
+                        currentSelectedLink = cleanLink to null
+                        loadLink(cleanLink to null, true)
+                    }
+                }
             }
         }
         val selectedLink = currentSelectedLink

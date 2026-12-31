@@ -301,10 +301,19 @@ object TwitchProxySettings {
         if (selectedId == PRESET_NONE) return emptyList()
 
         val customUrl = getCustomUrl(context)
+        val lowAdPriority = listOf(PRESET_LUMINOUS_AS, PRESET_PERFPROD_LB_AS)
         val orderedPresets = buildList {
             presets.firstOrNull { it.id == selectedId }?.let { add(it) }
+            lowAdPriority.forEach { priorityId ->
+                if (priorityId != selectedId) {
+                    presets.firstOrNull { it.id == priorityId }?.let { add(it) }
+                }
+            }
             presets.forEach { preset ->
-                if (preset.id != selectedId && preset.id != PRESET_NONE) {
+                if (preset.id != selectedId &&
+                    preset.id != PRESET_NONE &&
+                    preset.id !in lowAdPriority
+                ) {
                     add(preset)
                 }
             }
