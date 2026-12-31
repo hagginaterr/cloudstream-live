@@ -1778,7 +1778,7 @@ private fun renderTwitchPlayerChatMessages(
             gravity = android.view.Gravity.CENTER
             isFocusable = false
             isClickable = false
-            isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             setPadding(dpToPx(16f), dpToPx(8f), dpToPx(16f), dpToPx(8f))
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE

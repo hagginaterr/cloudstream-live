@@ -286,7 +286,7 @@ class CS3IPlayer : IPlayer {
             twitchLivePlayerHandler.post {
                 if (exoPlayer == null) return@post
                 val active = AdPlaylistFilter.isAnyAdHoldActive()
-                TwitchProxySettings.adHoldStatusHandler?.invoke(
+                recloudstream.twitchlivefavorites.TwitchProxySettings.adHoldStatusHandler?.invoke(
                     active,
                     AdPlaylistFilter.getLastAdBreakRemainingMs(),
                     AdPlaylistFilter.isLastAdPreroll(),
